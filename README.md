@@ -2,24 +2,22 @@
 
 > **Unofficial.** This project is not affiliated with, endorsed by, or sponsored by the authors of
 > Basalt or Strata. "Basalt" is used only to say which program it launches.
-> **Work in progress:** the Rust library behind it is finished and tested, the window and UI are not
-> built yet. See [Status](#status).
 
 給 [Basalt](https://github.com/jesdga95/basalt)（[Strata](https://github.com/Niko1221/Strata) 的分支、只支援 Blackwell 的本機 LLM 伺服器）用的
 Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變數，並能設定 host、port、api key、Tailscale。
 **非官方專案**，與 Basalt、Strata 的作者無關。
 
-## 狀態
+## 使用
 
-| 部分 | 狀態 |
-| --- | --- |
-| 設定檔、api key 檔（只有目前使用者能讀）、命令組合 | 完成，有測試 |
-| 偵測：effort_end patch、Tailscale、埠被誰占用、VRAM | 完成，有測試 |
-| 啟動前檢查（非本機位址沒有 key、埠被占用、綁不上位址、模型檔不存在…） | 完成，有測試 |
-| 健康檢查與模型狀態 | 完成，有測試 |
-| 行程監管：Windows Job Object，關掉或強制結束啟動器時 `basalt.exe` 與它的子行程一併結束 | 完成，有整合測試 |
-| **Tauri 視窗與介面（控制視窗、內嵌 Basalt 網頁、系統匣）** | **還沒做**，現在 `cargo run` 只會開一個空白視窗 |
-| 發行用的單一 exe 與使用說明 | 還沒做 |
+1. `cargo build --release`，執行 `targeteleaseasalt-launcher.exe`（單一 exe 約 10 MiB，需要 WebView2）。
+2. 在控制視窗填 **Basalt 資料夾**（要有 `binasalt.exe`）、設定檔、綁定位址與埠；要開給區網或 Tailscale 就先按「產生新的 key」。
+3. 按「啟動」。啟動前檢查會列出擋住的問題（沒有 key 卻綁非本機位址、埠被占用、綁不上位址、設定檔指到不存在的模型檔…）與警告（VRAM 已被占用、Basalt 沒有 effort_end patch…）。
+4. 就緒後會自動開出 Basalt 的網頁視窗，key 已經帶進去，不必再輸入。
+5. 關閉控制視窗會停止 Basalt 並結束啟動器；若取消勾選「關閉視窗時一併停止 Basalt」，則縮到系統匣繼續跑，從系統匣選單結束。
+   不管怎麼結束（包括被強制結束），`basalt.exe` 與它的子行程都會一起消失（Windows Job Object）。
+
+這是 0.1 版。在開發用的那台電腦上對真實的 Basalt 測過；另一台電腦、tailnet 連線等項目還沒測，見
+[`docs/verification.md`](docs/verification.md)。
 
 設計與實作計畫在 [`docs/superpowers/`](docs/superpowers/)，開工前做的實驗與實測結果在
 [`docs/spikes.md`](docs/spikes.md)（例如：Basalt 對任何綁定失敗都只說 `port N is in use`；有 api key 時
@@ -36,8 +34,9 @@ Basalt 不做 Host／Origin 檢查）。
 
 只支援 Windows。需要 Rust（開發時用 1.100）。
 
-    cargo test          # 單元測試與整合測試；整合測試會啟動並強制結束假的 basalt 行程
-    cargo build
+    cargo test              # 單元測試與整合測試；整合測試會啟動並強制結束假的 basalt 行程
+    node tests/ui_lint.js   # 介面的靜態檢查
+    cargo build --release
 
 不需要 Tauri CLI。執行環境需要 WebView2（Windows 11 已內建）。
 
@@ -50,6 +49,6 @@ MPL-2.0。**如果你要散布編譯好的 exe**，需要附上相依套件的�
 
 ## 製作過程
 
-純函式模組（設定、key 檔、命令組合、偵測、啟動前檢查、健康檢查）由本機模型
+純函式模組（設定、key 檔、命令組合、偵測、啟動前檢查、健康檢查、位址函式）與控制視窗的 HTML／CSS／JavaScript 由本機模型
 `qwen4-35b-a3b-gsq-rco-iq3_s` 經 [llm-bridge](https://github.com/WayneWu1017/llm-bridge) 寫出，
-每一項都由人工審查、重跑測試並用變異測試確認測試不是空轉；行程監管與實驗由 Claude 撰寫。
+每一項都由人工審查、重跑測試並用變異測試確認測試不是空轉；行程監管、Tauri 接線與實驗由 Claude 撰寫。實機驗證（真實 Basalt、WebView2 截圖、網路位址）找到並修掉一個狀態視窗留著舊位址的問題，見驗證紀錄。

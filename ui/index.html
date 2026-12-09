@@ -1,1 +1,145 @@
-<!doctype html><meta charset="utf-8"><title>Basalt Launcher</title><h1>Basalt Launcher</h1>
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Basalt Launcher</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="page">
+    <!-- 1. 狀態卡 -->
+    <section class="card">
+      <div class="statusRow">
+        <span id="statusDot" class="dot dot-stopped" aria-hidden="true"></span>
+        <span id="statusText" class="statusText">已停止</span>
+        <button id="toggleBtn" type="button" class="primary">啟動</button>
+        <button id="openStatusBtn" type="button" disabled>開啟 Basalt 頁面</button>
+      </div>
+      <p id="viewUrl" class="viewUrl"></p>
+      <div class="badges">
+        <span id="effortBadge" class="badge">effort_end：關</span>
+        <span id="patchBadge" class="badge">找不到 service.py</span>
+      </div>
+      <p id="message" class="message" role="status"></p>
+    </section>
+
+    <!-- 2. 啟動前檢查卡 -->
+    <section class="card">
+      <h2>啟動前檢查</h2>
+      <ul id="checksList" class="checks">
+        <li class="ok">✔ 沒有問題</li>
+      </ul>
+    </section>
+
+    <!-- 3. 失敗卡 -->
+    <section id="failurePanel" class="card" hidden>
+      <h2>Basalt 啟動失敗</h2>
+      <p id="failureCode" class="failureCode"></p>
+      <pre id="failureLines" class="failureLines"></pre>
+    </section>
+
+    <!-- 4. 模型卡 -->
+    <section id="modelsSection" class="card" hidden>
+      <h2>模型</h2>
+      <table class="models">
+        <thead>
+          <tr><th>模型</th><th>狀態</th></tr>
+        </thead>
+        <tbody id="modelsBody"></tbody>
+      </table>
+    </section>
+
+    <!-- 5. 設定卡 -->
+    <section id="settingsCard" class="card">
+      <h2>設定</h2>
+
+      <div class="field">
+        <label for="basaltDir">Basalt 資料夾</label>
+        <input id="basaltDir" type="text" spellcheck="false">
+        <p class="hint">要有 bin\basalt.exe</p>
+      </div>
+
+      <div class="field">
+        <label for="configFile">設定檔</label>
+        <input id="configFile" type="text" spellcheck="false">
+        <p class="hint">相對於 Basalt 資料夾</p>
+      </div>
+
+      <div class="field">
+        <label for="hostSelect">綁定位址</label>
+        <select id="hostSelect">
+          <option value="127.0.0.1">127.0.0.1（只有本機）</option>
+          <option value="0.0.0.0">0.0.0.0（所有網路卡，需要 API key）</option>
+          <option value="custom">自訂…</option>
+        </select>
+        <input id="hostCustom" type="text" spellcheck="false" hidden>
+        <div class="rowActions">
+          <button id="redetectBtn" type="button">重新偵測 Tailscale</button>
+        </div>
+        <p id="tailscaleNote" class="hint">Tailscale：未安裝</p>
+      </div>
+
+      <div class="field">
+        <label for="port">埠</label>
+        <input id="port" type="number" min="1" max="65535" step="1">
+      </div>
+
+      <div class="field">
+        <label for="allowedHosts">允許的 Host 名稱</label>
+        <textarea id="allowedHosts" rows="3" spellcheck="false"></textarea>
+        <p class="hint">只有在沒設 API key 時才有作用；有 key 時 Basalt 不檢查 Host。</p>
+      </div>
+
+      <div class="field">
+        <span class="label">環境變數</span>
+        <div id="envRows" class="envRows"></div>
+        <div class="rowActions">
+          <button id="addEnvBtn" type="button">新增環境變數</button>
+        </div>
+      </div>
+
+      <div class="field fieldCheck">
+        <label><input id="effortEnd" type="checkbox"> effort_end（把 effort 句放在最後，需要有 patch 的 Basalt）</label>
+      </div>
+
+      <div class="field">
+        <label for="extraArgs">額外參數</label>
+        <input id="extraArgs" type="text" spellcheck="false">
+        <p class="hint">用 shell 規則切詞：Windows 路徑請寫成雙反斜線（C:\\x\\y）或改用 /，含空白的值要加引號。</p>
+      </div>
+
+      <div class="field fieldCheck">
+        <label><input id="closeStops" type="checkbox"> 關閉視窗時一併停止 Basalt</label>
+      </div>
+
+      <div class="field">
+        <label for="keyFile">API key 檔案</label>
+        <input id="keyFile" type="text" spellcheck="false">
+      </div>
+
+      <div class="rowActions">
+        <button id="saveBtn" type="button">儲存設定</button>
+      </div>
+    </section>
+
+    <!-- 6. API key 卡 -->
+    <section class="card">
+      <h2>API key</h2>
+      <p id="keyState" class="keyState">API key：未設定</p>
+      <div class="field">
+        <label for="keyInput" class="visuallyHidden">API key</label>
+        <input id="keyInput" type="password" placeholder="貼上既有的 key" autocomplete="off" spellcheck="false">
+      </div>
+      <p id="keyRunHint" class="hint" hidden>新的 key 要重新啟動後才會生效</p>
+      <div class="rowActions">
+        <button id="saveKeyBtn" type="button">儲存 key</button>
+        <button id="generateKeyBtn" type="button">產生新的 key</button>
+        <button id="revealKeyBtn" type="button">顯示</button>
+        <button id="copyKeyBtn" type="button">複製</button>
+      </div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

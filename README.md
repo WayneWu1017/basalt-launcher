@@ -41,7 +41,7 @@ Basalt 不做 Host／Origin 檢查）。
 - 解除安裝只移除程式本身，**設定與 log 留在 `%APPDATA%\basalt-launcher`**（裡面沒有 API key 的內容以外的機密；key 檔也在那裡，要清乾淨請自己刪）。
 - 靜默安裝：`setup.exe /S`，可加 `/D=安裝路徑`（必須是最後一個參數）。
 
-自己打包：`cargo install tauri-cli --version "^2" --locked`（一次就好），然後 `cargo tauri build`，安裝程式在
+自己打包：`cargo install tauri-cli --version "^2" --locked`（一次就好），然後 `python tools/build_release.py`（等於 `cargo tauri build`，但會把建置者的使用者名稱從路徑裡抹掉，並檢查執行檔），安裝程式在
 `target\release\bundle\nsis\`。Tauri 會自己下載 NSIS。測試用的假伺服器與探針在 `test-helpers` 功能旗標後面，不會進到安裝程式裡。
 
 ## 安全

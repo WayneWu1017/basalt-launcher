@@ -65,7 +65,7 @@ Windows only. Rust 1.100 or newer.
     node tests/ui_lint.js   # static checks for the UI
     cargo build --release
 
-The installer: `cargo install tauri-cli --version "^2" --locked` (once), then `cargo tauri build`; the result is in
+The installer: `cargo install tauri-cli --version "^2" --locked` (once), then `python tools/build_release.py` (the same as `cargo tauri build`, but it strips the builder's user name out of the embedded paths and scans the exe); the result is in
 `target\release\bundle\nsis\`. `python tools/gen_licenses.py` regenerates `THIRD-PARTY-LICENSES.md`;
 `python tools/make_icon.py` redraws the icon.
 

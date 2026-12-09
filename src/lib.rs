@@ -11,3 +11,4 @@ pub mod app;
 pub mod tailscale;
 pub mod vram;
 pub mod process;
+pub mod discover;

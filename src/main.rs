@@ -37,6 +37,9 @@ fn main() {
             ipc::stop,
             ipc::status,
             ipc::open_status,
+            ipc::detect_basalt,
+            ipc::pick_folder,
+            ipc::list_configs,
         ])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("index.html".into()))

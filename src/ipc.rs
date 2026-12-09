@@ -17,6 +17,7 @@ use basalt_launcher::process::{RunState, Supervisor};
 use basalt_launcher::settings::{self, Settings};
 use basalt_launcher::tailscale::{self, TailscaleState};
 use basalt_launcher::command;
+use basalt_launcher::discover;
 
 /// How long to wait for /health before giving up on a start. `--lazy` is ready in about two seconds;
 /// without it Basalt may prepare the first model before it answers.
@@ -247,4 +248,93 @@ pub async fn open_status(app: AppHandle, state: State<'_, AppState>) -> Result<(
     }
     builder.build().map_err(|e| format!("無法開啟視窗：{e}"))?;
     Ok(())
+}
+
+/// Places worth looking at for a Basalt folder: next to the launcher, the user's usual folders, and the
+/// top level of every fixed drive (network and removable drives are skipped, a dead one can block for
+/// seconds). `find_basalt_dirs` then looks one level into each, and two levels into `basalt*` folders.
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+            if let Some(up) = dir.parent() {
+                roots.push(up.to_path_buf());
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        for sub in ["Downloads", "Desktop", "Documents", ""] {
+            roots.push(home.join(sub));
+        }
+    }
+    if let Some(p) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        roots.push(p.join("Programs"));
+    }
+    if let Some(p) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        roots.push(p);
+    }
+    roots.extend(fixed_drive_roots());
+    // The same folder under two spellings (D:\x and d:\x) must be scanned once.
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|r| seen.insert(r.to_string_lossy().to_lowercase()));
+    roots
+}
+
+fn fixed_drive_roots() -> Vec<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .filter_map(|i| {
+            let root = format!("{}:\\", (b'A' + i as u8) as char);
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            (unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } == DRIVE_FIXED).then(|| PathBuf::from(root))
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn detect_basalt() -> Result<Vec<String>, String> {
+    blocking(|| {
+        let mut seen = std::collections::HashSet::new();
+        Ok(discover::find_basalt_dirs(&search_roots())
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| seen.insert(p.to_lowercase()))
+            .collect())
+    })
+    .await
+}
+
+/// Pasted paths often come wrapped in quotes ("D:\basalt"); accept them.
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches('"').trim()
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, start: String) -> Result<Option<String>, String> {
+    let owner = app.get_webview_window("control");
+    blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("選擇 Basalt 資料夾");
+        let start = unquote(&start);
+        if !start.is_empty() && std::path::Path::new(start).is_dir() {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(w) = owner.as_ref() {
+            dialog = dialog.set_parent(w);
+        }
+        Ok(dialog.pick_folder().map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_configs(dir: String) -> Result<Vec<String>, String> {
+    blocking(move || Ok(discover::list_configs(std::path::Path::new(unquote(&dir))))).await
 }

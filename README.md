@@ -9,7 +9,7 @@ Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變�
 
 ## 使用
 
-1. `cargo build --release`，執行 `targeteleaseasalt-launcher.exe`（單一 exe 約 10 MiB，需要 WebView2）。
+1. 安裝（見下一節），或自己 `cargo build --release` 後直接執行 `target\release\basalt-launcher.exe`。
 2. 第一次開啟時，啟動器會自己在常見位置（啟動器旁邊、使用者資料夾、各個固定磁碟的頂層與 `basalt*` 資料夾）找 Basalt；
    找不到或找到好幾個時，用「自動尋找」或「瀏覽…」（系統的選資料夾視窗）指定。設定檔是下拉選單，只列內容是 Basalt 設定的 `.json`。
    「誰可以連線」也是選單：只有這台電腦／同網路的所有裝置／我的 Tailscale 裝置。要開給區網或 Tailscale 就先按「產生新的 key」。
@@ -25,6 +25,19 @@ Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變�
 設計與實作計畫在 [`docs/superpowers/`](docs/superpowers/)，開工前做的實驗與實測結果在
 [`docs/spikes.md`](docs/spikes.md)（例如：Basalt 對任何綁定失敗都只說 `port N is in use`；有 api key 時
 Basalt 不做 Host／Origin 檢查）。
+
+## 安裝
+
+執行 `Basalt Launcher_0.1.0_x64-setup.exe`（約 2.3 MiB，安裝程式介面是繁體中文）：
+
+- 只裝給目前的使用者（`%LOCALAPPDATA%\Basalt Launcher`），**不需要系統管理員權限**；會建立開始功能表與桌面捷徑。
+- 沒有簽章，Windows SmartScreen 可能跳出「無法辨識的應用程式」，按「其他資訊」→「仍要執行」。
+- 需要 WebView2（Windows 11 內建）；沒有的話安裝程式會自己下載。
+- 解除安裝只移除程式本身，**設定與 log 留在 `%APPDATA%\basalt-launcher`**（裡面沒有 API key 的內容以外的機密；key 檔也在那裡，要清乾淨請自己刪）。
+- 靜默安裝：`setup.exe /S`，可加 `/D=安裝路徑`（必須是最後一個參數）。
+
+自己打包：`cargo install tauri-cli --version "^2" --locked`（一次就好），然後 `cargo tauri build`，安裝程式在
+`target\release\bundle\nsis\`。Tauri 會自己下載 NSIS。測試用的假伺服器與探針在 `test-helpers` 功能旗標後面，不會進到安裝程式裡。
 
 ## 安全
 

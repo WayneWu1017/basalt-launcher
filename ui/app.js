@@ -343,12 +343,13 @@ function renderDirStatus(findings) {
   const dir = byId("basaltDir").value.trim();
   const missing = Array.isArray(findings)
     && findings.some((f) => f && f.code === "missing_basalt");
-  if (missing) {
+  if (dir === "") {
+    // Nothing chosen yet: say so, rather than blaming a folder that was never picked.
+    setDirStatus("還沒選擇資料夾，請按「瀏覽…」或「自動尋找」", "");
+  } else if (missing) {
     setDirStatus("✖ 這個資料夾裡沒有 bin\\basalt.exe", "err");
-  } else if (dir !== "") {
-    setDirStatus("✔ 找到 bin\\basalt.exe", "ok");
   } else {
-    setDirStatus("", "");
+    setDirStatus("✔ 找到 bin\\basalt.exe", "ok");
   }
 }
 

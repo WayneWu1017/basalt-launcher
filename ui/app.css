@@ -647,3 +647,6 @@ summary:focus-visible {
 /* <details> does not lay its content out as flex, so the 14 px gap of .section does not apply inside 進階. */
 details.section > .row { margin-top: 14px; }
 details.section > .row:first-of-type { margin-top: 0; }
+
+/* A long path must wrap inside its own box; the button keeps its size and never breaks into two lines. */
+.candidates li button { flex: none; white-space: nowrap; }

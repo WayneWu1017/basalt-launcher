@@ -3,10 +3,18 @@ name = "basalt-launcher"
 version = "0.1.0"
 edition = "2021"
 default-run = "basalt-launcher"
-description = "Unofficial Windows launcher for the Basalt local LLM server (work in progress)"
+description = "Unofficial Windows launcher for the Basalt local LLM server"
 license = "MIT"
 readme = "README.md"
 publish = false
+
+[features]
+# Set by `cargo tauri build`: serve the bundled UI instead of a dev server.
+custom-protocol = ["tauri/custom-protocol"]
+# The fake Basalt server and the supervisor probe exist only for the integration tests. They are
+# behind this feature so a normal build, and the installer, do not contain them; `cargo test`
+# switches it on through the dev-dependency on this package below.
+test-helpers = []
 
 [lib]
 name = "basalt_launcher"
@@ -15,6 +23,21 @@ path = "src/lib.rs"
 [[bin]]
 name = "basalt-launcher"
 path = "src/main.rs"
+
+[[bin]]
+name = "fake_basalt"
+path = "src/bin/fake_basalt.rs"
+required-features = ["test-helpers"]
+
+[[bin]]
+name = "supervisor_probe"
+path = "src/bin/supervisor_probe.rs"
+required-features = ["test-helpers"]
+
+[[test]]
+name = "supervisor"
+path = "tests/supervisor.rs"
+required-features = ["test-helpers"]
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
@@ -28,4 +51,7 @@ ureq = { version = "3.6.0", default-features = false }
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_Storage_FileSystem"] }
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+basalt-launcher = { path = ".", features = ["test-helpers"] }

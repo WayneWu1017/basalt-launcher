@@ -1,6 +1,7 @@
 pub fn version() -> &'static str { env!("CARGO_PKG_VERSION") }
 
 pub mod checks;
+pub mod health;
 pub mod command;
 pub mod keyfile;
 pub mod patch;

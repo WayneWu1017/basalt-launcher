@@ -1,7 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "default",
-  "windows": ["*"],
-  "permissions": ["core:default"]
+  "description": "The control window only. The status window loads a remote page and gets no IPC.",
+  "windows": [
+    "control"
+  ],
+  "permissions": [
+    "core:default"
+  ]
 }

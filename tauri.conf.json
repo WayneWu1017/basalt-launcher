@@ -2,7 +2,20 @@
   "productName": "Basalt Launcher",
   "version": "0.1.0",
   "identifier": "dev.basalt-launcher",
-  "build": { "frontendDist": "./ui" },
-  "app": { "windows": [], "security": { "csp": null } },
-  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+  "build": {
+    "frontendDist": "./ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
 }

@@ -50,6 +50,15 @@ impl AppState {
     }
 }
 
+/// The status window is built from the settings of one run (address and key are baked in), so it must
+/// not survive into the next run: after a stop and a restart with another host, port or key it would
+/// still show the old address. Destroying it here means `open_status` always builds a fresh one.
+fn close_status_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("status") {
+        let _ = w.destroy();
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
         .await
@@ -141,7 +150,8 @@ pub async fn detect_tailscale() -> Result<TailscaleState, String> {
 }
 
 #[tauri::command]
-pub async fn start(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    close_status_window(&app);
     let st = state.inner().clone();
     blocking(move || {
         let s = st.load_settings()?;
@@ -167,7 +177,8 @@ pub async fn start(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn stop(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn stop(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    close_status_window(&app);
     let st = state.inner().clone();
     blocking(move || {
         st.supervisor.stop();

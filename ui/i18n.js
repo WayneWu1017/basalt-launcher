@@ -1,0 +1,312 @@
+// Dictionary for the control window (zh-TW / en) and a tiny apply helper. Loaded before app.js;
+// nothing here touches the DOM at load time (the lint runs it in a stub sandbox with a window and
+// no document), and no markup is ever built: only textContent / title / placeholder / aria-label
+// are set from the dictionary.
+
+window.I18N = (function () {
+  const dict = {
+    "zh-TW": {
+      // window / header
+      "app.title": "Basalt 啟動器",
+      "status.stopped": "已停止",
+      "status.starting": "啟動中…",
+      "status.ready": "就緒",
+      "status.failed": "失敗",
+      "btn.start": "啟動",
+      "btn.stop": "停止",
+      "btn.openStatus": "開啟 Basalt 頁面",
+
+      // badges
+      "badge.effortOn": "effort_end：開",
+      "badge.effortOff": "effort_end：關",
+      "badge.patchApplied": "已套用 patch",
+      "badge.patchMissing": "未套用 patch",
+      "badge.patchUnknown": "找不到 service.py",
+
+      // section titles
+      "section.checks": "啟動前檢查",
+      "section.failure": "Basalt 啟動失敗",
+      "section.models": "模型",
+      "section.location": "位置",
+      "section.connection": "連線",
+      "section.modelBehaviour": "模型行為",
+      "section.window": "視窗",
+      "section.advanced": "進階",
+
+      // checks list
+      "checks.ok": "✔ 沒有問題",
+      "checks.blockPrefix": "✖ 擋住：",
+      "checks.warnPrefix": "⚠ 警告：",
+
+      // failure panel
+      "failure.noExitCode": "沒有結束碼",
+      "failure.exitCode": "結束碼：{code}",
+
+      // models table
+      "models.header.name": "模型",
+      "models.header.status": "狀態",
+      "modelStatus.loaded": "已載入",
+      "modelStatus.loading": "載入中",
+      "modelStatus.unloaded": "未載入",
+      "modelStatus.failed": "失敗",
+      "modelStatus.unknown": "未知",
+
+      // location
+      "row.basaltDir": "Basalt 資料夾",
+      "btn.browse": "瀏覽…",
+      "btn.detect": "自動尋找",
+      "btn.use": "使用",
+      "dirStatus.empty": "還沒選擇資料夾，請按「瀏覽…」或「自動尋找」",
+      "dirStatus.missing": "✖ 這個資料夾裡沒有 bin\\basalt.exe",
+      "dirStatus.found": "✔ 找到 bin\\basalt.exe",
+      "dirStatus.notFound": "找不到 Basalt，請按「瀏覽…」選擇資料夾",
+      "row.configFile": "設定檔",
+      "config.otherOption": "其他檔案…",
+      "hint.configFile": "Basalt 資料夾裡的設定檔；只列出內容是 Basalt 設定的 .json",
+
+      // connection
+      "row.host": "誰可以連線",
+      "host.local": "只有這台電腦（127.0.0.1）",
+      "host.lan": "同一個網路裡的所有裝置（0.0.0.0）",
+      "host.custom": "指定位址…",
+      "host.tailscale": "我的 Tailscale 裝置（{ipv4}）",
+      "hint.host.local": "只有這台電腦上的程式連得到，最安全。",
+      "hint.host.lan": "區網裡的所有裝置都連得到，必須設定 API key。",
+      "hint.host.custom": "請確認這個位址是這台電腦的網卡；不是本機位址時必須設定 API key。",
+      "hint.host.tailscale": "只有你的 Tailscale 網路裡的裝置連得到，必須設定 API key。",
+      "row.port": "埠",
+      "hint.port": "Basalt 預設是 8080",
+      "row.tailscale": "Tailscale",
+      "btn.redetect": "重新偵測",
+      "tailscale.notInstalled": "Tailscale：未安裝",
+      "tailscale.notRunning": "Tailscale：未執行（{status}）",
+      "tailscale.running": "Tailscale：已連線，{name}",
+      "row.apiKey": "API key",
+      "btn.saveKey": "儲存 key",
+      "btn.generateKey": "產生新的 key",
+      "btn.show": "顯示",
+      "btn.hide": "隱藏",
+      "btn.copy": "複製",
+      "keyState.set": "API key：已設定",
+      "keyState.unset": "API key：未設定",
+      "keyInput.placeholder": "貼上既有的 key",
+      "hint.keyRestart": "新的 key 要重新啟動後才會生效",
+
+      // model behaviour
+      "effortEnd.text": "把「推理強度」的指示句放在提示的最後面（effort_end）",
+      "hint.effortEnd": "需要有套用 patch 的 Basalt，是否已套用見上方標籤。",
+
+      // window
+      "row.closeBehavior": "關閉視窗時",
+      "closeBehavior.stop": "停止 Basalt 並結束啟動器",
+      "closeBehavior.tray": "縮到系統匣，Basalt 繼續執行",
+      "row.minimizeToTray": "最小化時",
+      "minimizeToTray.text": "最小化時收到系統匣",
+      "hint.minimizeToTray": "最小化後視窗會藏到系統匣，點系統匣圖示可以再叫出來。",
+      "row.language": "語言",
+      "language.auto": "自動（跟隨 Windows）",
+      "language.zhTw": "繁體中文",
+      "language.en": "English",
+
+      // advanced
+      "row.env": "環境變數",
+      "btn.add": "新增",
+      "env.namePlaceholder": "名稱",
+      "env.valuePlaceholder": "值",
+      "row.extraArgs": "額外參數",
+      "hint.extraArgs": "用 shell 規則切詞：Windows 路徑請寫成雙反斜線（C:\\x\\y）或改用 /，含空白的值要加引號。",
+      "row.allowedHosts": "允許的 Host 名稱",
+      "hint.allowedHosts": "只有在沒設 API key 時才有作用；有 key 時 Basalt 不檢查 Host。",
+      "row.keyFile": "API key 檔案",
+
+      // messages / states
+      "msg.saved": "已自動儲存",
+      "msg.notSaved": "未儲存：{reason}",
+      "msg.badPort": "未儲存：埠要是 1 到 65535 的整數",
+      "msg.savedKey": "已儲存 key",
+      "msg.generatedKey": "已產生新的 key",
+      "msg.copied": "已複製",
+      "msg.copyFailed": "複製失敗",
+      "msg.found": "已找到",
+      "msg.autoFound": "已自動找到",
+      "msg.confirmed": "已確認",
+      "msg.settingsDisabledTitle": "停止後才能修改設定",
+      "confirm.generateKey": "這會取代現有的 key，確定嗎？",
+    },
+    en: {
+      // window / header
+      "app.title": "Basalt Launcher",
+      "status.stopped": "Stopped",
+      "status.starting": "Starting…",
+      "status.ready": "Ready",
+      "status.failed": "Failed",
+      "btn.start": "Start",
+      "btn.stop": "Stop",
+      "btn.openStatus": "Open Basalt page",
+
+      // badges
+      "badge.effortOn": "effort_end: on",
+      "badge.effortOff": "effort_end: off",
+      "badge.patchApplied": "Patch applied",
+      "badge.patchMissing": "Patch not applied",
+      "badge.patchUnknown": "service.py not found",
+
+      // section titles
+      "section.checks": "Pre-flight checks",
+      "section.failure": "Basalt failed to start",
+      "section.models": "Models",
+      "section.location": "Location",
+      "section.connection": "Connection",
+      "section.modelBehaviour": "Model behaviour",
+      "section.window": "Window",
+      "section.advanced": "Advanced",
+
+      // checks list
+      "checks.ok": "✔ No problems",
+      "checks.blockPrefix": "✖ Blocked: ",
+      "checks.warnPrefix": "⚠ Warning: ",
+
+      // failure panel
+      "failure.noExitCode": "No exit code",
+      "failure.exitCode": "Exit code: {code}",
+
+      // models table
+      "models.header.name": "Model",
+      "models.header.status": "Status",
+      "modelStatus.loaded": "Loaded",
+      "modelStatus.loading": "Loading",
+      "modelStatus.unloaded": "Not loaded",
+      "modelStatus.failed": "Failed",
+      "modelStatus.unknown": "Unknown",
+
+      // location
+      "row.basaltDir": "Basalt folder",
+      "btn.browse": "Browse…",
+      "btn.detect": "Detect",
+      "btn.use": "Use",
+      "dirStatus.empty": "No folder picked yet. Use “Browse…” or “Detect”.",
+      "dirStatus.missing": "✖ No bin\\basalt.exe in this folder",
+      "dirStatus.found": "✔ Found bin\\basalt.exe",
+      "dirStatus.notFound": "Basalt not found. Use “Browse…” to pick a folder.",
+      "row.configFile": "Config file",
+      "config.otherOption": "Other file…",
+      "hint.configFile": "A config file in the Basalt folder; only .json files whose content is Basalt settings are listed.",
+
+      // connection
+      "row.host": "Who can connect",
+      "host.local": "This computer only (127.0.0.1)",
+      "host.lan": "All devices on this network (0.0.0.0)",
+      "host.custom": "Custom address…",
+      "host.tailscale": "My Tailscale device ({ipv4})",
+      "hint.host.local": "Only programs on this computer can connect; the safest option.",
+      "hint.host.lan": "Every device on the network can connect; an API key is required.",
+      "hint.host.custom": "Make sure this address belongs to this computer; a non-local address requires an API key.",
+      "hint.host.tailscale": "Only devices on your Tailscale network can connect; an API key is required.",
+      "row.port": "Port",
+      "hint.port": "Basalt defaults to 8080",
+      "row.tailscale": "Tailscale",
+      "btn.redetect": "Detect again",
+      "tailscale.notInstalled": "Tailscale: not installed",
+      "tailscale.notRunning": "Tailscale: not running ({status})",
+      "tailscale.running": "Tailscale: connected, {name}",
+      "row.apiKey": "API key",
+      "btn.saveKey": "Save key",
+      "btn.generateKey": "Generate new key",
+      "btn.show": "Show",
+      "btn.hide": "Hide",
+      "btn.copy": "Copy",
+      "keyState.set": "API key: set",
+      "keyState.unset": "API key: not set",
+      "keyInput.placeholder": "Paste an existing key",
+      "hint.keyRestart": "A new key takes effect after restarting.",
+
+      // model behaviour
+      "effortEnd.text": "Put the “reasoning effort” sentence at the end of the prompt (effort_end)",
+      "hint.effortEnd": "Needs a Basalt with the patch applied; see the badge above.",
+
+      // window
+      "row.closeBehavior": "When the window is closed",
+      "closeBehavior.stop": "Stop Basalt and quit the launcher",
+      "closeBehavior.tray": "Hide in the tray and keep Basalt running",
+      "row.minimizeToTray": "When minimised",
+      "minimizeToTray.text": "Hide in the tray when minimised",
+      "hint.minimizeToTray": "The window goes to the tray; click the tray icon to bring it back.",
+      "row.language": "Language",
+      "language.auto": "Automatic (follow Windows)",
+      "language.zhTw": "繁體中文",
+      "language.en": "English",
+
+      // advanced
+      "row.env": "Environment variables",
+      "btn.add": "Add",
+      "env.namePlaceholder": "Name",
+      "env.valuePlaceholder": "Value",
+      "row.extraArgs": "Extra arguments",
+      "hint.extraArgs": "Split by shell rules: write Windows paths with double backslashes (C:\\x\\y) or use /, and quote values that contain spaces.",
+      "row.allowedHosts": "Allowed Host names",
+      "hint.allowedHosts": "Only matters when no API key is set; with a key Basalt does not check Host.",
+      "row.keyFile": "API key file",
+
+      // messages / states
+      "msg.saved": "Saved automatically",
+      "msg.notSaved": "Not saved: {reason}",
+      "msg.badPort": "Not saved: the port must be a whole number from 1 to 65535",
+      "msg.savedKey": "Key saved",
+      "msg.generatedKey": "New key generated",
+      "msg.copied": "Copied",
+      "msg.copyFailed": "Copy failed",
+      "msg.found": "Found",
+      "msg.autoFound": "Found automatically",
+      "msg.confirmed": "Confirmed",
+      "msg.settingsDisabledTitle": "Settings can only be changed while stopped",
+      "confirm.generateKey": "This replaces the existing key. Are you sure?",
+    },
+  };
+
+  let lang = "zh-TW";
+
+  // Replace every {name} placeholder in text from params; missing params leave the text alone.
+  function fill(text, params) {
+    if (!params) return text;
+    return text.replace(/\{(\w+)\}/g, (whole, name) =>
+      params[name] !== undefined ? String(params[name]) : whole);
+  }
+
+  function t(key, params) {
+    const table = dict[lang] || dict["zh-TW"];
+    let text = table[key];
+    if (text === undefined) text = dict["zh-TW"][key];
+    if (text === undefined) text = key;
+    return fill(text, params);
+  }
+
+  // Apply the dictionary to elements marked with data-i18n / data-i18n-title /
+  // data-i18n-placeholder / data-i18n-aria, plus <html lang> and document.title.
+  function apply(root) {
+    const doc = root && root.querySelectorAll ? root : document;
+    for (const el of doc.querySelectorAll("[data-i18n]")) {
+      el.textContent = t(el.getAttribute("data-i18n"));
+    }
+    for (const el of doc.querySelectorAll("[data-i18n-title]")) {
+      el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+    }
+    for (const el of doc.querySelectorAll("[data-i18n-placeholder]")) {
+      el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+    }
+    for (const el of doc.querySelectorAll("[data-i18n-aria]")) {
+      el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
+    }
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = lang === "en" ? "en" : "zh-Hant-TW";
+      document.title = t("app.title");
+    }
+  }
+
+  function setLang(l) {
+    if (l !== "zh-TW" && l !== "en") return;
+    lang = l;
+    if (typeof document !== "undefined" && document) apply();
+  }
+
+  return { dict, t, apply, setLang, get lang() { return lang; } };
+})();

@@ -17,6 +17,8 @@ const state = {
   messageTimer: null,
   configNameTimer: null,
   dirInputTimer: null,
+  lastFindings: [],    // last check results, so a language change can redraw them
+  lastTailscale: undefined,  // last detect_tailscale result, so a language change can redraw its line
 };
 
 function invoke(name, args) {
@@ -50,6 +52,9 @@ function showMessage(text, isError) {
   }
 }
 
+// Shorthand for the dictionary (ui/i18n.js). All user-visible text goes through it.
+const t = (key, params) => window.I18N.t(key, params);
+
 // ---- state name helpers ----
 
 function stateNameOf(status) {
@@ -58,6 +63,9 @@ function stateNameOf(status) {
 }
 
 // ---- rendering ----
+
+// The last status that was rendered, so a language change can redraw it without a new poll.
+let lastStatus = null;
 
 function renderStatus(status) {
   const name = stateNameOf(status);
@@ -70,26 +78,26 @@ function renderStatus(status) {
   dot.className = "dot";
   if (name === "Starting") {
     dot.classList.add("dot-starting");
-    text.textContent = "啟動中…";
-    toggle.textContent = "停止";
+    text.textContent = t("status.starting");
+    toggle.textContent = t("btn.stop");
     toggle.classList.add("stop");
     viewUrl.textContent = "";
   } else if (name === "Ready") {
     dot.classList.add("dot-ready");
-    text.textContent = "就緒";
-    toggle.textContent = "停止";
+    text.textContent = t("status.ready");
+    toggle.textContent = t("btn.stop");
     toggle.classList.add("stop");
     viewUrl.textContent = status.view_url || "";
   } else if (name === "Failed") {
     dot.classList.add("dot-failed");
-    text.textContent = "失敗";
-    toggle.textContent = "啟動";
+    text.textContent = t("status.failed");
+    toggle.textContent = t("btn.start");
     toggle.classList.remove("stop");
     viewUrl.textContent = "";
   } else {
     dot.classList.add("dot-stopped");
-    text.textContent = "已停止";
-    toggle.textContent = "啟動";
+    text.textContent = t("status.stopped");
+    toggle.textContent = t("btn.start");
     toggle.classList.remove("stop");
     viewUrl.textContent = "";
   }
@@ -97,12 +105,12 @@ function renderStatus(status) {
 
   // badges
   const effortBadge = byId("effortBadge");
-  effortBadge.textContent = status.effort_end_on ? "effort_end：開" : "effort_end：關";
+  effortBadge.textContent = status.effort_end_on ? t("badge.effortOn") : t("badge.effortOff");
   effortBadge.classList.toggle("on", Boolean(status.effort_end_on));
   const patch = byId("patchBadge");
-  if (status.patch_present === true) patch.textContent = "已套用 patch";
-  else if (status.patch_present === false) patch.textContent = "未套用 patch";
-  else patch.textContent = "找不到 service.py";
+  if (status.patch_present === true) patch.textContent = t("badge.patchApplied");
+  else if (status.patch_present === false) patch.textContent = t("badge.patchMissing");
+  else patch.textContent = t("badge.patchUnknown");
 
   renderFailure(status);
   renderModels(status);
@@ -117,18 +125,20 @@ function renderFailure(status) {
   const info = status.state && status.state.Failed ? status.state.Failed : {};
   byId("failureCode").textContent =
     info.exit_code === null || info.exit_code === undefined
-      ? "沒有結束碼"
-      : "結束碼：" + info.exit_code;
+      ? t("failure.noExitCode")
+      : t("failure.exitCode", { code: info.exit_code });
   const lines = Array.isArray(info.last_lines) ? info.last_lines : [];
   byId("failureLines").textContent = lines.join("\n");
 }
 
-const MODEL_STATUS_LABELS = {
-  loaded: "已載入",
-  loading: "載入中",
-  unloaded: "未載入",
-  failed: "失敗",
-};
+// Model statuses come from the backend; anything it sends besides these four shows as Unknown.
+function modelStatusText(status) {
+  if (status === "loaded") return t("modelStatus.loaded");
+  if (status === "loading") return t("modelStatus.loading");
+  if (status === "unloaded") return t("modelStatus.unloaded");
+  if (status === "failed") return t("modelStatus.failed");
+  return t("modelStatus.unknown");
+}
 
 function renderModels(status) {
   const section = byId("modelsSection");
@@ -148,7 +158,7 @@ function renderModels(status) {
     if (model.status === "loaded") pill.classList.add("pill-loaded");
     else if (model.status === "loading") pill.classList.add("pill-loading");
     else if (model.status === "failed") pill.classList.add("pill-failed");
-    pill.textContent = MODEL_STATUS_LABELS[model.status] || model.status || "未知";
+    pill.textContent = modelStatusText(model.status);
     tdStatus.appendChild(pill);
     tr.appendChild(tdId);
     tr.appendChild(tdStatus);
@@ -162,7 +172,7 @@ function renderChecks(findings) {
   if (!Array.isArray(findings) || findings.length === 0) {
     const li = document.createElement("li");
     li.className = "ok";
-    li.textContent = "✔ 沒有問題";
+    li.textContent = t("checks.ok");
     list.appendChild(li);
     return;
   }
@@ -170,20 +180,25 @@ function renderChecks(findings) {
     const li = document.createElement("li");
     if (f.severity === "Block") {
       li.className = "block";
-      li.textContent = "✖ 擋住：" + f.message;
+      li.textContent = t("checks.blockPrefix") + f.message;
     } else {
       li.className = "warn";
-      li.textContent = "⚠ 警告：" + f.message;
+      li.textContent = t("checks.warnPrefix") + f.message;
     }
     list.appendChild(li);
   }
 }
 
+// The window-level controls only affect the launcher window itself, so they stay usable while
+// Starting/Ready and are applied immediately; everything else waits for a stop.
+const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior"];
+
 function setSettingsEnabled(enabled) {
   const inputs = byId("settingsCard").querySelectorAll("input, select, textarea, button");
   for (const el of inputs) el.disabled = !enabled;
+  for (const id of ALWAYS_ENABLED) byId(id).disabled = false;
   const card = byId("settingsCard");
-  card.title = enabled ? "" : "停止後才能修改設定";
+  card.title = enabled ? "" : t("msg.settingsDisabledTitle");
   settingsDisabled = !enabled;
   byId("keyRestartNote").hidden = enabled;
 }
@@ -198,6 +213,8 @@ function fillSettingsForm(settings) {
   byId("effortEnd").checked = Boolean(settings.effort_end);
   byId("extraArgs").value = settings.extra_args;
   byId("closeBehavior").value = settings.close_stops_basalt ? "stop" : "tray";
+  byId("minimizeToTray").checked = Boolean(settings.minimize_to_tray);
+  byId("languageSelect").value = settings.language || "auto";
   byId("keyFile").value = settings.key_file;
 
   // The config select always starts from the saved file; the folder's list
@@ -264,6 +281,8 @@ function gatherSettings() {
     effort_end: byId("effortEnd").checked,
     extra_args: byId("extraArgs").value.trim(),
     close_stops_basalt: byId("closeBehavior").value !== "tray",
+    minimize_to_tray: byId("minimizeToTray").checked,
+    language: byId("languageSelect").value,
     key_file: byId("keyFile").value.trim(),
   };
 }
@@ -285,7 +304,7 @@ function rebuildConfigSelect(names, saved) {
   }
   const otherOption = document.createElement("option");
   otherOption.value = "__other__";
-  otherOption.textContent = "其他檔案…";
+  otherOption.textContent = t("config.otherOption");
   select.appendChild(otherOption);
 
   let chosen;
@@ -345,11 +364,11 @@ function renderDirStatus(findings) {
     && findings.some((f) => f && f.code === "missing_basalt");
   if (dir === "") {
     // Nothing chosen yet: say so, rather than blaming a folder that was never picked.
-    setDirStatus("還沒選擇資料夾，請按「瀏覽…」或「自動尋找」", "");
+    setDirStatus(t("dirStatus.empty"), "");
   } else if (missing) {
-    setDirStatus("✖ 這個資料夾裡沒有 bin\\basalt.exe", "err");
+    setDirStatus(t("dirStatus.missing"), "err");
   } else {
-    setDirStatus("✔ 找到 bin\\basalt.exe", "ok");
+    setDirStatus(t("dirStatus.found"), "ok");
   }
 }
 
@@ -364,7 +383,7 @@ function renderDirCandidates(paths) {
     const useBtn = document.createElement("button");
     useBtn.type = "button";
     useBtn.className = "secondary";
-    useBtn.textContent = "使用";
+    useBtn.textContent = t("btn.use");
     useBtn.addEventListener("click", () => useCandidate(path));
     li.appendChild(span);
     li.appendChild(useBtn);
@@ -388,7 +407,7 @@ async function detectDir(onDemand) {
   const current = byId("basaltDir").value.trim();
   if (paths.length === 1) {
     if (current === paths[0]) {
-      showMessage("已確認", false);
+      showMessage(t("msg.confirmed"), false);
       return;
     }
     byId("basaltDir").value = paths[0];
@@ -396,16 +415,16 @@ async function detectDir(onDemand) {
     setDirStatus("", "");
     refreshConfigList();
     if (onDemand) {
-      showMessage("已找到", false);
+      showMessage(t("msg.found"), false);
     } else {
-      showMessage("已自動找到", false);
+      showMessage(t("msg.autoFound"), false);
     }
     scheduleChecks();
     return;
   }
   if (paths.length === 0) {
     renderDirCandidates([]);
-    setDirStatus("找不到 Basalt，請按「瀏覽…」選擇資料夾", "warn");
+    setDirStatus(t("dirStatus.notFound"), "warn");
     return;
   }
   renderDirCandidates(paths);
@@ -423,25 +442,23 @@ async function browseDir() {
 
 // ---- who can connect ----
 
-const HOST_HINTS = {
-  "127.0.0.1": "只有這台電腦上的程式連得到，最安全。",
-  "0.0.0.0": "區網裡的所有裝置都連得到，必須設定 API key。",
-  custom: "請確認這個位址是這台電腦的網卡；不是本機位址時必須設定 API key。",
-};
+function hostHintKey(value) {
+  if (value === "127.0.0.1") return "hint.host.local";
+  if (value === "0.0.0.0") return "hint.host.lan";
+  if (value === "custom") return "hint.host.custom";
+  // A Tailscale address.
+  return "hint.host.tailscale";
+}
 
 function updateHostHint() {
-  const value = byId("hostSelect").value;
-  const hint = value !== "" && HOST_HINTS[value] !== undefined
-    ? HOST_HINTS[value]
-    : "只有你的 Tailscale 網路裡的裝置連得到，必須設定 API key。";
-  byId("hostHint").textContent = hint;
+  byId("hostHint").textContent = t(hostHintKey(byId("hostSelect").value));
 }
 
 // ---- auto save state line ----
 
 function showSaveState(error) {
   const el = byId("saveState");
-  el.textContent = error || "已自動儲存";
+  el.textContent = error || t("msg.saved");
   el.classList.toggle("error", Boolean(error));
 }
 
@@ -451,12 +468,12 @@ function addEnvRow(name, value) {
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.className = "envName";
-  nameInput.placeholder = "名稱";
+  nameInput.placeholder = t("env.namePlaceholder");
   nameInput.value = name || "";
   const valueInput = document.createElement("input");
   valueInput.type = "text";
   valueInput.className = "envValue";
-  valueInput.placeholder = "值";
+  valueInput.placeholder = t("env.valuePlaceholder");
   valueInput.value = value || "";
   const removeBtn = document.createElement("button");
   removeBtn.type = "button";
@@ -488,6 +505,8 @@ function applySettingsDisabledState(row) {
 function renderTailscale(result) {
   const note = byId("tailscaleNote");
   const select = byId("hostSelect");
+  state.lastTailscale = result;
+  const current = select.value;   // taken before the old Tailscale option is removed
   // Remove a previously added Tailscale option.
   for (const option of [...select.options]) {
     if (option.dataset.tailscale === "1") select.removeChild(option);
@@ -495,20 +514,29 @@ function renderTailscale(result) {
   state.tailscaleRunningIpv4 = null;
 
   if (result === "NotInstalled") {
-    note.textContent = "Tailscale：未安裝";
+    note.textContent = t("tailscale.notInstalled");
   } else if (result && result.NotRunning !== undefined) {
-    note.textContent = "Tailscale：未執行（" + result.NotRunning + "）";
+    note.textContent = t("tailscale.notRunning", { status: result.NotRunning });
   } else if (result && result.Running) {
     const { ipv4, dns_name } = result.Running;
-    note.textContent = "Tailscale：已連線，" + dns_name;
+    note.textContent = t("tailscale.running", { name: dns_name });
     const option = document.createElement("option");
     option.value = ipv4;
-    option.textContent = "我的 Tailscale 裝置（" + ipv4 + "）";
+    option.textContent = t("host.tailscale", { ipv4 });
     option.dataset.tailscale = "1";
-    // Insert it before 指定位址…, keep the current selection.
-    const current = select.value;
+    // Insert it before the custom-address option, keep the current selection.
     select.insertBefore(option, select.lastElementChild);
-    select.value = current;
+    const custom = byId("hostCustom");
+    if (current === "custom" && custom.value.trim() === ipv4) {
+      // The saved host is this Tailscale address: it was shown as "custom" only because Tailscale had
+      // not been detected yet when the form was filled.
+      select.value = ipv4;
+      custom.hidden = true;
+      custom.value = "";
+      updateHostHint();
+    } else {
+      select.value = current;
+    }
     state.tailscaleRunningIpv4 = ipv4;
   }
 }
@@ -522,7 +550,7 @@ async function detectTailscale() {
 
 function renderKeyStatus(keyStatus) {
   state.keyPresent = Boolean(keyStatus && keyStatus.present);
-  byId("keyState").textContent = state.keyPresent ? "API key：已設定" : "API key：未設定";
+  byId("keyState").textContent = state.keyPresent ? t("keyState.set") : t("keyState.unset");
 }
 
 function clearKeyInput() {
@@ -530,7 +558,7 @@ function clearKeyInput() {
   input.value = "";
   input.type = "password";
   state.keyRevealed = false;
-  byId("revealKeyBtn").textContent = "顯示";
+  byId("revealKeyBtn").textContent = t("btn.show");
 }
 
 // ---- checks (debounced auto re-run) ----
@@ -542,19 +570,20 @@ async function runChecks(saveFirst) {
     // instead of the backend's type error for a number that does not fit.
     const port = Number(byId("port").value);
     if (byId("port").value.trim() === "" || !Number.isInteger(port) || port < 1 || port > 65535) {
-      showSaveState("未儲存：埠要是 1 到 65535 的整數");
+      showSaveState(t("msg.badPort"));
       return;
     }
     try {
       await invoke("save_settings", { settings: gatherSettings() });
     } catch (e) {
-      showSaveState("未儲存：" + (typeof e === "string" ? e : String(e)));
+      showSaveState(t("msg.notSaved", { reason: typeof e === "string" ? e : String(e) }));
       return;
     }
     showSaveState("");
   }
   const res = await call("run_checks");
   if (res.ok) {
+    state.lastFindings = Array.isArray(res.value) ? res.value : [];
     renderChecks(res.value);
     renderDirStatus(res.value);
   }
@@ -585,6 +614,7 @@ async function pollStatus() {
     const name = stateNameOf(status);
     const previous = state.lastStateName;
     state.lastStateName = name;
+    lastStatus = status;
     renderStatus(status);
 
     if (name === "Ready" && state.hasStartedThisSession && !state.autoOpenedStatus) {
@@ -637,17 +667,17 @@ async function saveKey() {
   const res = await call("set_key", { key });
   if (res.ok) {
     clearKeyInput();
-    showMessage("已儲存 key", false);
+    showMessage(t("msg.savedKey"), false);
     await refreshKeyStatus();
   }
 }
 
 async function generateKey() {
-  if (state.keyPresent && !window.confirm("這會取代現有的 key，確定嗎？")) return;
+  if (state.keyPresent && !window.confirm(t("confirm.generateKey"))) return;
   const res = await call("generate_key");
   if (res.ok) {
     clearKeyInput();
-    showMessage("已產生新的 key", false);
+    showMessage(t("msg.generatedKey"), false);
     await refreshKeyStatus();
   }
 }
@@ -663,7 +693,7 @@ async function revealKey() {
     input.value = res.value;
     input.type = "text";
     state.keyRevealed = true;
-    byId("revealKeyBtn").textContent = "隱藏";
+    byId("revealKeyBtn").textContent = t("btn.hide");
   }
 }
 
@@ -672,9 +702,9 @@ async function copyKey() {
   if (res.ok && typeof res.value === "string") {
     try {
       await navigator.clipboard.writeText(res.value);
-      showMessage("已複製", false);
+      showMessage(t("msg.copied"), false);
     } catch (e) {
-      showMessage("複製失敗", true);
+      showMessage(t("msg.copyFailed"), true);
     }
   }
   clearKeyInput();
@@ -683,6 +713,53 @@ async function copyKey() {
 async function refreshKeyStatus() {
   const res = await call("key_status");
   if (res.ok) renderKeyStatus(res.value);
+}
+
+// ---- language ----
+
+// After a language change: redraw every data-derived line from the last known data (nothing is
+// refetched except the checks, whose backend texts change language). Values the user typed are
+// left alone; only labels and option texts are rebuilt.
+async function applyLanguage() {
+  if (lastStatus) renderStatus(lastStatus);
+  runChecks(false);
+  if (state.lastFindings) renderDirStatus(state.lastFindings);
+  updateHostHint();
+  const select = byId("hostSelect");
+  for (const option of select.options) {
+    if (option.value === "127.0.0.1") option.textContent = t("host.local");
+    else if (option.value === "0.0.0.0") option.textContent = t("host.lan");
+    else if (option.value === "custom") option.textContent = t("host.custom");
+    else if (option.dataset.tailscale === "1") option.textContent = t("host.tailscale", { ipv4: option.value });
+  }
+  rebuildConfigSelect(
+    [...byId("configSelect").options].map((o) => o.value).filter((v) => v !== "__other__"),
+    byId("configFile").value.trim());
+  if (state.lastTailscale !== undefined) renderTailscale(state.lastTailscale);
+  renderKeyStatus({ present: state.keyPresent });
+  // Texts that JS sets and that a static data-i18n pass would otherwise reset or leave behind.
+  byId("revealKeyBtn").textContent = t(state.keyRevealed ? "btn.hide" : "btn.show");
+  for (const btn of byId("dirCandidates").querySelectorAll("button")) btn.textContent = t("btn.use");
+  if (!byId("saveState").classList.contains("error")) showSaveState("");
+  for (const row of byId("envRows").children) {
+    row.querySelector(".envName").placeholder = t("env.namePlaceholder");
+    row.querySelector(".envValue").placeholder = t("env.valuePlaceholder");
+  }
+}
+
+async function changeLanguage() {
+  // The language select is saved right away (no debounce); save_settings applies it on the
+  // backend, so ask which language to draw in and redraw everything drawn from data.
+  try {
+    await invoke("save_settings", { settings: gatherSettings() });
+    showSaveState("");
+  } catch (e) {
+    showSaveState(t("msg.notSaved", { reason: typeof e === "string" ? e : String(e) }));
+    return;
+  }
+  const res = await invoke("ui_language").catch(() => null);
+  window.I18N.setLang(typeof res === "string" ? res : "zh-TW");
+  await applyLanguage();
 }
 
 // ---- wiring ----
@@ -707,7 +784,9 @@ function wireEvents() {
   });
 
   byId("configSelect").addEventListener("change", () => {
-    byId("configFile").hidden = byId("configSelect").value !== "__other__";
+    const picked = byId("configSelect").value;
+    if (picked !== "__other__") byId("configFile").value = picked;
+    byId("configFile").hidden = picked !== "__other__";
     scheduleChecks();
   });
 
@@ -723,9 +802,11 @@ function wireEvents() {
   });
 
   // Any settings field edit: debounce a save + re-check.
-  for (const id of ["configFile", "port", "allowedHosts", "effortEnd", "extraArgs", "closeBehavior", "keyFile", "hostCustom"]) {
+  for (const id of ["configFile", "port", "allowedHosts", "effortEnd", "extraArgs", "closeBehavior", "minimizeToTray", "keyFile", "hostCustom"]) {
     byId(id).addEventListener("change", scheduleChecks);
   }
+  // The language is saved and applied at once, then everything drawn from data is redrawn.
+  byId("languageSelect").addEventListener("change", changeLanguage);
 
   byId("saveKeyBtn").addEventListener("click", saveKey);
   byId("generateKeyBtn").addEventListener("click", generateKey);
@@ -735,6 +816,9 @@ function wireEvents() {
 
 async function init() {
   wireEvents();
+  // The backend resolves "auto" against Windows' display language; ask before drawing anything.
+  const lang = await invoke("ui_language").catch(() => null);
+  window.I18N.setLang(typeof lang === "string" ? lang : "zh-TW");
   const settingsRes = await call("get_settings");
   if (settingsRes.ok) {
     fillSettingsForm(settingsRes.value);

@@ -9,3 +9,4 @@ pub mod portcheck;
 pub mod settings;
 pub mod tailscale;
 pub mod vram;
+pub mod process;

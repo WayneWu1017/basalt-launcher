@@ -16,7 +16,7 @@
 - 設定檔：`%APPDATA%\basalt-launcher\settings.json`；**絕不含 api key**。key 存在 `key_file`（預設 `%APPDATA%\basalt-launcher\api-key.txt`），權限只給目前使用者，啟動時只用 `--api-key-file <路徑>` 傳（spec §4.3）。
 - key 不得出現在：設定檔、啟動器與 Basalt 的 log、子行程參數列、畫面（除非按「顯示」）（spec §2 反目標）。
 - 預設值：`config_file = "basalt_config.json"`、`host = "127.0.0.1"`、`port = 8080`、`close_stops_basalt = true`、`effort_end = false`（spec §4.3）。
-- 啟動前檢查規則（spec §4.4）：非本機位址且沒有 key → 擋；埠被占用 → 擋；`basalt.exe` 或設定檔不存在 → 擋；Tailscale 位址但 Tailscale 沒在 `Running` → 擋；已用 VRAM 超過 `2048` MiB → 只警告；勾 `effort_end` 但沒有 patch → 只警告。
+- 啟動前檢查規則（spec §4.4，加上 Task 1 實驗後的兩條）：非本機位址且沒有 key → 擋；埠被占用 → 擋；綁不上 `host:port`（位址不屬於這台電腦）→ 擋；設定檔引用的模型檔不存在 → 擋；`basalt.exe` 或設定檔不存在 → 擋；Tailscale 位址但 Tailscale 沒在 `Running` → 擋；已用 VRAM 超過 `2048` MiB → 只警告；勾 `effort_end` 但沒有 patch → 只警告。
 - 本機位址只有 `127.0.0.1`、`localhost`、`::1`。
 - 子行程用 Job Object `KILL_ON_JOB_CLOSE`；關閉啟動器必須一併結束 `basalt.exe` 與它的子行程（spec §4.2）。
 - 不改使用者的 `basalt_config.json`；不重做 Basalt 網頁已有的功能；不改 llm-bridge（spec §2）。
@@ -29,7 +29,7 @@
 3. 路徑含空白或中文（`basalt_dir`、`key_file`）、`extra_args` 含引號、環境變數名稱為空或含 `=` → 命令不經 shell 字串組合，不合法的輸入被拒絕而不是被改寫（Task 4）。
 4. Tailscale：找不到指令、`BackendState` 為 `NeedsLogin`／`Stopped`、輸出不是合法 JSON → 都當作「不能用」，不會讓啟動器當掉（Task 5、7）。
 5. 啟動過程：行程在 `Starting` 期間就結束、一直沒就緒（逾時）、`Starting` 期間按停止、重複按啟動 → 狀態正確，且不留下行程（Task 9）。
-6. 埠為 `0`、`65536`、非數字 → 設定驗證拒絕（Task 2）；埠被別的程式占用 → 顯示占用者（Task 6、7）。
+6. 埠為 `0`、`65536`、非數字 → 設定驗證拒絕（Task 2）；埠被別的程式占用 → 顯示占用者；綁不上的位址 → 說「這個位址不屬於這台電腦」，而不是 Basalt 那句誤導的 `port N is in use`（Task 6、7）。
 
 ---
 
@@ -133,10 +133,11 @@
   - `portcheck::parse_netstat(output: &str, port: u16) -> Option<u32>`（找 `LISTENING` 且本地位址埠正好是 `port` 的那一列，回 PID；`:80` 不能比對到 `:8080`）
   - `portcheck::parse_tasklist_csv(output: &str, pid: u32) -> Option<String>`
   - `portcheck::find_owner(port: u16) -> Option<PortOwner>`（執行 `netstat -ano -p TCP` 與 `tasklist /FI "PID eq N" /FO CSV /NH`）
+  - `portcheck::can_bind(host: &str, port: u16) -> Result<(), String>`（真的用 `TcpListener::bind((host, port))` 試一次再放掉；`Err` 內放系統的錯誤文字。原因：Basalt 對任何綁定失敗都只印 `port N is in use`，不能靠它判斷）
   - `vram::parse_used_mib(csv: &str) -> Option<u64>`（`nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits` 的輸出，多張卡加總）
   - `vram::used_mib() -> Option<u64>`（找不到 `nvidia-smi` 回 `None`）
 
-- [ ] **Step 1: 寫失敗的測試：** `parse_netstat_finds_the_listener`（用兩三列真實格式的 netstat 文字，含 `0.0.0.0:8080`、`[::]:8080`、`127.0.0.1:80` 與一列 `ESTABLISHED`）；`port_80_does_not_match_8080`；`parse_netstat_returns_none_when_free`；`parse_tasklist_reads_the_image_name`（`"basalt.exe","1234","Console","1","2,345 K"` → `basalt.exe`）；`parse_tasklist_handles_no_match`（`INFO: No tasks are running...` → `None`）；`vram_parses_one_and_many_gpus`（`875` → `875`；`875\n100` → `975`）；`vram_garbage_is_none`。
+- [ ] **Step 1: 寫失敗的測試：** `parse_netstat_finds_the_listener`（用兩三列真實格式的 netstat 文字，含 `0.0.0.0:8080`、`[::]:8080`、`127.0.0.1:80` 與一列 `ESTABLISHED`）；`port_80_does_not_match_8080`；`parse_netstat_returns_none_when_free`；`parse_tasklist_reads_the_image_name`（`"basalt.exe","1234","Console","1","2,345 K"` → `basalt.exe`）；`parse_tasklist_handles_no_match`（`INFO: No tasks are running...` → `None`）；`vram_parses_one_and_many_gpus`（`875` → `875`；`875\n100` → `975`）；`vram_garbage_is_none`；`can_bind_succeeds_on_a_free_loopback_port`（先綁埠 `0` 取得空閒埠、放掉，再 `can_bind("127.0.0.1", 該埠)`）；`can_bind_fails_when_the_port_is_taken`（測試內持有一個監聽中的 `TcpListener`）；`can_bind_fails_for_an_address_not_on_this_pc`（`192.0.2.1`，這個位址保留給文件範例，不會是本機位址）。
 - [ ] **Step 2:** `cargo test --lib portcheck` 與 `cargo test --lib vram`。Expected：FAIL。
 - [ ] **Step 3: 實作。** 外部指令同樣用 `CREATE_NO_WINDOW`。
 - [ ] **Step 4:** 同上。Expected：PASS。
@@ -148,22 +149,23 @@
 - Create: `src/checks.rs`；Modify: `src/lib.rs`
 
 **Interfaces:**
-- Consumes: `Settings`、`tailscale::TailscaleState`、`portcheck::PortOwner`、`patch::detect`、`vram::used_mib`、`keyfile::read_key`
+- Consumes: `Settings`、`tailscale::TailscaleState`、`portcheck::PortOwner`、`portcheck::can_bind`、`patch::detect`、`vram::used_mib`、`keyfile::read_key`
 - Produces:
   - `pub enum Severity { Block, Warn }`（`Serialize`）
   - `pub struct Finding { pub severity: Severity, pub code: &'static str, pub message: String }`（`Serialize`）
-  - `pub struct Facts { pub basalt_exe_exists: bool, pub config_exists: bool, pub key_present: bool, pub port_owner: Option<PortOwner>, pub vram_used_mib: Option<u64>, pub tailscale: TailscaleState, pub patch_present: Option<bool> }`
+  - `pub struct Facts { pub basalt_exe_exists: bool, pub config_exists: bool, pub key_present: bool, pub port_owner: Option<PortOwner>, pub vram_used_mib: Option<u64>, pub tailscale: TailscaleState, pub patch_present: Option<bool>, pub bind_error: Option<String>, pub missing_models: Vec<String> }`
+  - `pub fn missing_model_files(basalt_dir: &Path, config_file: &str) -> Vec<String>`（讀 `<basalt_dir>/<config_file>` 的 `models[]`，每個 `model` 路徑（相對的以 `basalt_dir` 為基準）不存在就回一行 `<alias>: <路徑>`；設定檔讀不到或不是預期格式回空，不替 Basalt 猜）
   - `pub fn is_loopback(host: &str) -> bool`
   - `pub fn is_tailscale_address(host: &str) -> bool`（`host` 解析成 IPv4 且落在 `100.64.0.0/10`，Tailscale 使用的範圍）
   - `pub fn evaluate(s: &Settings, f: &Facts) -> Vec<Finding>`（純函式）
   - `pub fn gather_facts(s: &Settings) -> Facts`（呼叫各探測函式）
   - `pub fn has_block(findings: &[Finding]) -> bool`
 
-`code` 值固定為：`no_key_exposed`、`port_in_use`、`missing_basalt`、`missing_config`、`tailscale_down`、`vram_busy`、`no_patch`。
+`code` 值固定為：`no_key_exposed`、`port_in_use`、`cannot_bind`、`missing_basalt`、`missing_config`、`missing_model_file`、`tailscale_down`、`vram_busy`、`no_patch`。
 
-- [ ] **Step 1: 寫失敗的測試**（每條規則一個，另加組合）：`loopback_hosts`（`127.0.0.1`、`localhost`、`::1` 為真；`0.0.0.0`、`100.1.2.3`、`::` 為假）；`exposed_host_without_key_blocks`（`host = "0.0.0.0"`、`key_present = false` → 含 `no_key_exposed` 且為 `Block`）；`exposed_host_with_key_is_fine`；`loopback_without_key_is_fine`；`port_in_use_blocks_and_names_the_owner`（訊息含行程名稱與 PID）；`missing_exe_and_config_block`；`cgnat_range_boundaries`（`100.64.0.0` 與 `100.127.255.255` 是 Tailscale 位址；`100.63.255.255`、`100.128.0.0`、`10.0.0.1`、`example.test` 不是）；`tailscale_host_but_down_blocks`（`is_tailscale_address(host)` 為真，且 `tailscale` 為 `NotRunning`／`NotInstalled` → `tailscale_down`）；`tailscale_host_while_running_is_fine`；`vram_over_2048_warns_but_does_not_block`；`vram_exactly_2048_is_fine`；`unknown_vram_is_silent`；`effort_end_without_patch_warns`；`effort_end_with_patch_is_fine`；`all_clear_gives_no_findings`；`has_block_only_for_block`。
+- [ ] **Step 1: 寫失敗的測試**（每條規則一個，另加組合）：`loopback_hosts`（`127.0.0.1`、`localhost`、`::1` 為真；`0.0.0.0`、`100.1.2.3`、`::` 為假）；`exposed_host_without_key_blocks`（`host = "0.0.0.0"`、`key_present = false` → 含 `no_key_exposed` 且為 `Block`）；`exposed_host_with_key_is_fine`；`loopback_without_key_is_fine`；`port_in_use_blocks_and_names_the_owner`（訊息含行程名稱與 PID）；`unbindable_address_blocks`（`bind_error = Some(..)`、無 `port_owner` → `cannot_bind`，訊息含 `host`；有 `port_owner` 時只出 `port_in_use`，不重複報）；`missing_model_file_blocks_and_names_it`（`missing_models = ["flash-next-xxs: models/x.basalt"]` → `missing_model_file`，訊息含 `flash-next-xxs`）；`missing_model_files_reads_the_config`（暫存目錄：一個存在、一個不存在、一個絕對路徑不存在 → 只回後兩個；設定檔缺或不是 JSON → 空）；`missing_exe_and_config_block`；`cgnat_range_boundaries`（`100.64.0.0` 與 `100.127.255.255` 是 Tailscale 位址；`100.63.255.255`、`100.128.0.0`、`10.0.0.1`、`example.test` 不是）；`tailscale_host_but_down_blocks`（`is_tailscale_address(host)` 為真，且 `tailscale` 為 `NotRunning`／`NotInstalled` → `tailscale_down`）；`tailscale_host_while_running_is_fine`；`vram_over_2048_warns_but_does_not_block`；`vram_exactly_2048_is_fine`；`unknown_vram_is_silent`；`effort_end_without_patch_warns`；`effort_end_with_patch_is_fine`；`all_clear_gives_no_findings`；`has_block_only_for_block`。
 - [ ] **Step 2:** `cargo test --lib checks`。Expected：FAIL。
-- [ ] **Step 3: 實作 `evaluate` 與 `gather_facts`。** `gather_facts` 的 `key_present` 用 `keyfile::read_key(&s.key_file)`；`port_owner` 只在 `portcheck::find_owner` 回 `Some` 時為 `Some`。
+- [ ] **Step 3: 實作 `evaluate` 與 `gather_facts`。** `gather_facts` 的 `key_present` 用 `keyfile::read_key(&s.key_file)`；`port_owner` 只在 `portcheck::find_owner` 回 `Some` 時為 `Some`；`bind_error` 只在沒有 `port_owner` 且 `portcheck::can_bind(&s.host, s.port)` 回 `Err` 時為 `Some`；`missing_models` 用 `missing_model_files`。
 - [ ] **Step 4:** `cargo test --lib checks`。Expected：全部 PASS。
 - [ ] **Step 5: Commit** `feat: preflight checks`
 
@@ -176,7 +178,7 @@
 - Produces:
   - `pub struct ModelStatus { pub id: String, pub status: String }`（`Serialize`）
   - `pub fn parse_models(json: &str) -> Result<Vec<ModelStatus>, String>`（`id` 取每個項目的 `id`，`status` 取 `status.value`，沒有就 `"unknown"`）
-  - `pub fn is_ready(base: &str) -> bool`（`GET {base}/health` 在 2 秒內回 `200`；`base` 形如 `http://127.0.0.1:8080`）
+  - `pub fn is_ready(base: &str) -> bool`（`GET {base}/health` 在 2 秒內回 `200`；`base` 形如 `http://127.0.0.1:8080`。**只看 `200`，不看 `loaded`**：實測懶載入時 `/health` 是 `200` 且 `"loaded": false`，不帶 key 也是 `200`）
   - `pub fn fetch_models(base: &str, key: Option<&str>) -> Result<Vec<ModelStatus>, String>`（有 key 時帶 `Authorization: Bearer`）
 
 - [ ] **Step 1: 寫失敗的測試：** `parse_models_reads_the_real_fixture`（用 Task 1 存的 `tests/fixtures/models.json`，斷言實際的 `id` 與 `status`）；`parse_models_missing_status_is_unknown`；`parse_models_rejects_garbage`；`is_ready_true_on_200`、`is_ready_false_on_503`、`is_ready_false_when_nothing_listens`（測試內用 `std::net::TcpListener` 起一個只回固定狀態行的小伺服器）；`fetch_models_sends_the_bearer_key`（小伺服器記下收到的 `Authorization` 標頭並斷言）；`fetch_models_without_key_sends_no_authorization`。

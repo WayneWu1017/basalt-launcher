@@ -76,7 +76,7 @@
 | `config_file` | `basalt_config.json` | 相對於 `basalt_dir` |
 | `host` | `127.0.0.1` | 下拉：`127.0.0.1`／`0.0.0.0`／**Tailscale 位址**（偵測到才出現，見 4.7）／自填 |
 | `port` | `8080` | 「檢查」按鈕：看是否被占用，被占用就顯示是哪個行程 |
-| `allowed_hosts` | 空 | 只放 **DNS 名稱**（IP 位址本來就會通過 Host 檢查）。`host` 不是本機位址時，預設帶入偵測到的 MagicDNS 全名，可編輯 |
+| `allowed_hosts` | 空 | 只放 **DNS 名稱**。只有在**沒有 key**（所以只能綁本機位址）時才有作用；有 key 時 Basalt 完全不做 Host／Origin 檢查（S4 實測，見 `docs/spikes.md`），所以不自動填入任何名稱 |
 | `env` | 空 | 名稱／值表格 |
 | `effort_end` | 關 | 勾選＝加 `BASALT_EFFORT_END=1`；見 4.5 |
 | `extra_args` | 空 | 原樣附加 |
@@ -112,7 +112,7 @@ Tailscale 給每台裝置一個 `100.x.y.z` 位址與 MagicDNS 名稱。啟動�
 
 - **綁定位址選「Tailscale 位址」＝只綁在那個 `100.x` 位址上**，區網與其他網路卡連不到；要同時開放區網就選 `0.0.0.0`。
 - **仍然要求 api key。** `100.x` 不是本機位址，4.4 的規則照舊（我的決定：tailnet 裡可能有別人的裝置或共享的節點，key 是第二道鎖）。
-- **Host 檢查**：Basalt 讀原始碼（`serve/security.py`）的行為是 IP 位址一律通過、DNS 名稱要在清單裡；綁定位址不是本機時，這台的主機名稱（含 `.local`）自動加入。所以用 `100.x` 連線不用額外設定；用 MagicDNS **全名**（`<主機>.<tailnet>.ts.net`）連線要在 `allowed_hosts` 加進去，啟動器會自動填入偵測到的全名。
+- **Host 檢查**（S4 實測修正）：Host 與 Origin 檢查是「沒有 key」時的保護，有 key 就不擋。因為這裡一定有 key，用 `100.x`、MagicDNS 全名連線都**不需要**設 `allowed_hosts`，啟動器也不自動填。擋的只剩 key（沒帶回 `401`）。
 - 檢視用位址：綁在 Tailscale 位址時，狀態視窗也要用那個位址，因為 `127.0.0.1` 連不上。
 - 不做：`tailscale serve`／`funnel`（HTTPS 反向代理）、替使用者設定 Tailscale 或它的 ACL。
 
@@ -137,6 +137,8 @@ Tailscale 給每台裝置一個 `100.x.y.z` 位址與 MagicDNS 名稱。啟動�
 5. 狀態視窗不必輸入 key 就能看到 log 分頁。
 
 ## 6. 實作時要先確認的未知（先做小實驗，不確定就回頭改設計）
+
+> 2026-12-09 已全部做完（除第 3 項留到行程監管的整合測試），逐項結果在 `docs/spikes.md`。要點：1 成功；2 `/health` 不帶 key 也回 `200`，懶載入時 `loaded:false`，所以「就緒」只看 `200`；4 不需要 Tauri CLI；5、6 有 key 時不擋，沒 key 時 Host 不符回 `403`；7 Basalt 對**任何**綁定失敗都只說 `port N is in use`，不能靠訊息判斷，啟動器要自己先試著綁一次（`portcheck::can_bind`）。另外：設定檔引用的 `.basalt` 檔不存在時 Basalt 啟動即退出，所以加了啟動前檢查 `missing_model_file`。
 
 1. `initialization_script` 能不能在載入遠端頁面前寫進 `sessionStorage`。
 2. `/health` 的 JSON 內容與就緒時機。

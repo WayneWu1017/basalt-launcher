@@ -7,6 +7,7 @@ pub mod keyfile;
 pub mod patch;
 pub mod portcheck;
 pub mod settings;
+pub mod app;
 pub mod tailscale;
 pub mod vram;
 pub mod process;

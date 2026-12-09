@@ -31,6 +31,10 @@
         ],
         "displayLanguageSelector": false
       }
-    }
+    },
+    "resources": [
+      "THIRD-PARTY-LICENSES.md",
+      "LICENSE"
+    ]
   }
 }

@@ -3,6 +3,8 @@
 > **Unofficial.** This project is not affiliated with, endorsed by, or sponsored by the authors of
 > Basalt or Strata. "Basalt" is used only to say which program it launches.
 
+[English README](README.en.md)
+
 給 [Basalt](https://github.com/jesdga95/basalt)（[Strata](https://github.com/Niko1221/Strata) 的分支、只支援 Blackwell 的本機 LLM 伺服器）用的
 Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變數，並能設定 host、port、api key、Tailscale。
 **非官方專案**，與 Basalt、Strata 的作者無關。
@@ -14,6 +16,9 @@ Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變�
    找不到或找到好幾個時，用「自動尋找」或「瀏覽…」（系統的選資料夾視窗）指定。設定檔是下拉選單，只列內容是 Basalt 設定的 `.json`。
    「誰可以連線」也是選單：只有這台電腦／同網路的所有裝置／我的 Tailscale 裝置。要開給區網或 Tailscale 就先按「產生新的 key」。
    所有設定改了就自動儲存，沒有儲存按鈕；環境變數、額外參數等少用的選項收在「進階」。
+   「視窗」區塊可以選介面**語言**（預設跟 Windows 的顯示語言：中文系統用繁體中文，其他用英文；也可手動選 English／繁體中文，立刻生效）、
+   **最小化時收到系統匣**，以及**關閉視窗時**要停止 Basalt 並結束，還是縮到系統匣繼續執行。
+   同時只會有一個啟動器：藏在系統匣時再按一次捷徑，只會把原來的視窗叫出來。
 3. 按「啟動」。啟動前檢查會列出擋住的問題（沒有 key 卻綁非本機位址、埠被占用、綁不上位址、設定檔指到不存在的模型檔…）與警告（VRAM 已被占用、Basalt 沒有 effort_end patch…）。
 4. 就緒後會自動開出 Basalt 的網頁視窗，key 已經帶進去，不必再輸入。
 5. 關閉控制視窗會停止 Basalt 並結束啟動器；若取消勾選「關閉視窗時一併停止 Basalt」，則縮到系統匣繼續跑，從系統匣選單結束。
@@ -58,7 +63,8 @@ Basalt 不做 Host／Origin 檢查）。
 
 ## 授權
 
-MIT，見 [LICENSE](LICENSE)。
+MIT，見 [LICENSE](LICENSE)。編進程式的所有 Rust 套件的授權文字在 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)
+（安裝程式也會把它裝在程式旁邊；`python tools/gen_licenses.py` 可重新產生）。
 
 相依套件大多是 MIT 或 Apache-2.0；其中四個（`cssparser`、`selectors`、`dtoa-short`、`option-ext`）是
 MPL-2.0。**如果你要散布編譯好的 exe**，需要附上相依套件的授權文字（例如用 `cargo about` 產生）。

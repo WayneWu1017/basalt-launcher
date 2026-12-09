@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::i18n::pick;
+
 /// 一個模型的狀態（取自 Basalt 的 `/v1/models` 回應）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelStatus {
@@ -10,12 +12,18 @@ pub struct ModelStatus {
 /// 解析 `/v1/models` 的 JSON：`id` 取每個項目的 `id`，`status` 取 `status.value`，
 /// 沒有就 `"unknown"`。只認 `data` 陣列；格式不對回 `Err`。
 pub fn parse_models(json: &str) -> Result<Vec<ModelStatus>, String> {
-    let parsed: serde_json::Value = serde_json::from_str(json)
-        .map_err(|e| format!("無法解析模型清單 JSON: {e}"))?;
-    let data = parsed
-        .get("data")
-        .and_then(|d| d.as_array())
-        .ok_or_else(|| "模型清單缺少 data 陣列".to_string())?;
+    let parsed: serde_json::Value = serde_json::from_str(json).map_err(|e| {
+        format!(
+            "{}{e}",
+            pick("無法解析模型清單 JSON: ", "Failed to parse the model list JSON: ")
+        )
+    })?;
+    let data = parsed.get("data").and_then(|d| d.as_array()).ok_or_else(|| {
+        pick(
+            "模型清單缺少 data 陣列",
+            "The model list has no data array",
+        )
+    })?;
     let mut models = Vec::new();
     for item in data {
         let Some(id) = item.get("id").and_then(|v| v.as_str()) else { continue };
@@ -45,10 +53,16 @@ pub fn fetch_models(base: &str, key: Option<&str>) -> Result<Vec<ModelStatus>, S
     let url = format!("{}/v1/models", base.trim_end_matches('/'));
     let (status, body) = http_get(&url, key)?;
     if status == 401 {
-        return Err("API key 缺少或不正確（HTTP 401）".to_string());
+        return Err(pick(
+            "API key 缺少或不正確（HTTP 401）",
+            "The API key is missing or wrong (HTTP 401)",
+        ));
     }
     if status != 200 {
-        return Err(format!("取得模型清單失敗：HTTP {status}"));
+        return Err(pick(
+            &format!("取得模型清單失敗：HTTP {status}"),
+            &format!("Failed to fetch the model list: HTTP {status}"),
+        ));
     }
     parse_models(&body)
 }
@@ -72,13 +86,23 @@ fn http_get(url: &str, key: Option<&str>) -> Result<(u16, String), String> {
     let mut resp = match request.call() {
         Ok(r) => r,
         // 不帶底層錯誤文字以外的任何請求資訊；ureq 的錯誤本身不含標頭值。
-        Err(e) => return Err(format!("無法連線到 Basalt: {e}")),
+        Err(e) => {
+            return Err(format!(
+                "{}{e}",
+                pick("無法連線到 Basalt: ", "Cannot connect to Basalt: ")
+            ))
+        }
     };
     let status = resp.status().as_u16();
     let body = resp
         .body_mut()
         .read_to_string()
-        .map_err(|e| format!("讀取回應失敗: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "{}{e}",
+                pick("讀取回應失敗: ", "Failed to read the response: ")
+            )
+        })?;
     Ok((status, body))
 }
 
@@ -246,5 +270,47 @@ mod tests {
                 .any(|h| h.to_ascii_lowercase().starts_with("authorization:")),
             "沒有 key 時不應送 Authorization 標頭"
         );
+    }
+
+    #[test]
+    fn english_parse_models_errors_have_no_cjk() {
+        use crate::i18n::{has_cjk, with_lang, Lang};
+        with_lang(Lang::En, || {
+            let err = super::parse_models("not json").unwrap_err();
+            assert!(!has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains("parse"), "應含 parse：{}", err);
+            let err = super::parse_models("{}").unwrap_err();
+            assert!(!has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains("data"), "應含 data：{}", err);
+        });
+    }
+
+    #[test]
+    fn english_fetch_models_errors_have_no_cjk() {
+        use crate::i18n::{has_cjk, with_lang, Lang};
+        // 401：訊息應是英文、含 "API key" 與 401。
+        let base = spawn_server("HTTP/1.1 401 Unauthorized", "{}");
+        with_lang(Lang::En, || {
+            let err = super::fetch_models(&base, None).unwrap_err();
+            assert!(!has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains("API key"), "應含 API key：{}", err);
+            assert!(err.contains("401"), "{}", err);
+        });
+        // 非 200 非 401：訊息應是英文、含狀態碼。
+        let base = spawn_server("HTTP/1.1 500 Internal Server Error", "");
+        with_lang(Lang::En, || {
+            let err = super::fetch_models(&base, None).unwrap_err();
+            assert!(!has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains("500"), "應含 500：{}", err);
+        });
+        // 連不上：訊息應是英文、含 "connect"，且不透漏底層錯誤以外資訊。
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        with_lang(Lang::En, || {
+            let err = super::fetch_models(&format!("http://127.0.0.1:{port}"), None).unwrap_err();
+            assert!(!has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains("connect"), "應含 connect：{}", err);
+        });
     }
 }

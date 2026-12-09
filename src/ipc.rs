@@ -2,6 +2,7 @@
 //! (and with tests/ui_lint.js). Everything that touches the disk or runs a program goes through
 //! `spawn_blocking`, because a sync command would run on the main thread and freeze the window.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use basalt_launcher::settings::{self, Settings};
 use basalt_launcher::tailscale::{self, TailscaleState};
 use basalt_launcher::command;
 use basalt_launcher::discover;
+use basalt_launcher::i18n::{self, pick, Lang};
 
 /// How long to wait for /health before giving up on a start. `--lazy` is ready in about two seconds;
 /// without it Basalt may prepare the first model before it answers.
@@ -30,6 +32,16 @@ pub struct AppState {
     /// The settings of the run in progress. The UI locks the form while running, but the file on
     /// disk could still change; the status shown must describe what was actually started.
     started_with: Arc<Mutex<Option<Settings>>>,
+    /// Mirrors `minimize_to_tray` so the window-event handler need not read the file on every resize.
+    pub minimize_to_tray: Arc<AtomicBool>,
+    /// The tray and its two menu items, kept so their text can follow the language.
+    tray: Arc<Mutex<Option<TrayParts>>>,
+}
+
+pub struct TrayParts {
+    pub icon: tauri::tray::TrayIcon,
+    pub show: tauri::menu::MenuItem<tauri::Wry>,
+    pub quit: tauri::menu::MenuItem<tauri::Wry>,
 }
 
 impl AppState {
@@ -39,6 +51,8 @@ impl AppState {
             supervisor: Supervisor::new(dir.clone()),
             settings_path: dir.join("settings.json"),
             started_with: Arc::new(Mutex::new(None)),
+            minimize_to_tray: Arc::new(AtomicBool::new(false)),
+            tray: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -60,10 +74,36 @@ fn close_status_window(app: &AppHandle) {
     }
 }
 
+/// The language the settings ask for, with `auto` resolved against Windows' display language.
+pub fn resolved_lang(s: &Settings) -> Lang {
+    i18n::resolve(&s.language, i18n::system_lang())
+}
+
+/// Makes the settings take effect for things the page does not draw: the backend's message language, the
+/// minimise-to-tray switch, and the texts of the tray and of the control window.
+pub fn apply_settings(app: &AppHandle, st: &AppState, s: &Settings) {
+    i18n::set_current(resolved_lang(s));
+    st.minimize_to_tray.store(s.minimize_to_tray, Ordering::Relaxed);
+    if let Some(parts) = st.tray.lock().unwrap().as_ref() {
+        let _ = parts.show.set_text(pick("顯示", "Show"));
+        let _ = parts.quit.set_text(pick("結束（並停止 Basalt）", "Quit (and stop Basalt)"));
+        let _ = parts.icon.set_tooltip(Some(pick("Basalt 啟動器", "Basalt Launcher")));
+    }
+    if let Some(w) = app.get_webview_window("control") {
+        let _ = w.set_title(&pick("Basalt 啟動器", "Basalt Launcher"));
+    }
+}
+
+impl AppState {
+    pub fn set_tray(&self, parts: TrayParts) {
+        *self.tray.lock().unwrap() = Some(parts);
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| format!("內部錯誤：{e}"))?
+        .map_err(|e| format!("{}{e}", pick("內部錯誤：", "Internal error: ")))?
 }
 
 #[tauri::command]
@@ -73,8 +113,9 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String
 }
 
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+pub async fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
     let st = state.inner().clone();
+    let saved = settings.clone();
     blocking(move || {
         let problems = settings::validate(&settings);
         if !problems.is_empty() {
@@ -82,7 +123,16 @@ pub async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Re
         }
         settings::save(&st.settings_path, &settings)
     })
-    .await
+    .await?;
+    apply_settings(&app, state.inner(), &saved);
+    Ok(())
+}
+
+/// The language the page should draw itself in: `zh-TW` or `en`.
+#[tauri::command]
+pub async fn ui_language(state: State<'_, AppState>) -> Result<String, String> {
+    let st = state.inner().clone();
+    blocking(move || Ok(resolved_lang(&st.load_settings()?).code().to_string())).await
 }
 
 #[derive(Serialize)]
@@ -106,7 +156,7 @@ pub async fn generate_key(state: State<'_, AppState>) -> Result<(), String> {
     blocking(move || {
         let s = st.load_settings()?;
         keyfile::write_key(std::path::Path::new(&s.key_file), &keyfile::generate_key())
-            .map_err(|e| format!("無法寫入 key 檔：{e}"))
+            .map_err(|e| format!("{}{e}", pick("無法寫入 key 檔：", "Cannot write the key file: ")))
     })
     .await
 }
@@ -117,10 +167,10 @@ pub async fn set_key(state: State<'_, AppState>, key: String) -> Result<(), Stri
     blocking(move || {
         let key = key.trim().to_string();
         if key.is_empty() || key.contains('\n') || key.contains('\r') {
-            return Err("key 不可為空，也不能含換行".to_string());
+            return Err(pick("key 不可為空，也不能含換行", "The key cannot be empty or contain a line break"));
         }
         let s = st.load_settings()?;
-        keyfile::write_key(std::path::Path::new(&s.key_file), &key).map_err(|e| format!("無法寫入 key 檔：{e}"))
+        keyfile::write_key(std::path::Path::new(&s.key_file), &key).map_err(|e| format!("{}{e}", pick("無法寫入 key 檔：", "Cannot write the key file: ")))
     })
     .await
 }
@@ -238,7 +288,7 @@ pub async fn open_status(app: AppHandle, state: State<'_, AppState>) -> Result<(
         let _ = w.set_focus();
         return Ok(());
     }
-    let parsed = url.parse().map_err(|e| format!("網址不正確：{e}"))?;
+    let parsed = url.parse().map_err(|e| format!("{}{e}", pick("網址不正確：", "Invalid address: ")))?;
     let mut builder = WebviewWindowBuilder::new(&app, "status", WebviewUrl::External(parsed))
         .title("Basalt")
         .inner_size(1280.0, 860.0);
@@ -246,7 +296,7 @@ pub async fn open_status(app: AppHandle, state: State<'_, AppState>) -> Result<(
         // Runs before the page's own scripts, so the page finds the key and does not ask for it.
         builder = builder.initialization_script(key_init_script(&key));
     }
-    builder.build().map_err(|e| format!("無法開啟視窗：{e}"))?;
+    builder.build().map_err(|e| format!("{}{e}", pick("無法開啟視窗：", "Cannot open the window: ")))?;
     Ok(())
 }
 
@@ -321,7 +371,7 @@ fn unquote(s: &str) -> &str {
 pub async fn pick_folder(app: AppHandle, start: String) -> Result<Option<String>, String> {
     let owner = app.get_webview_window("control");
     blocking(move || {
-        let mut dialog = rfd::FileDialog::new().set_title("選擇 Basalt 資料夾");
+        let mut dialog = rfd::FileDialog::new().set_title(pick("選擇 Basalt 資料夾", "Choose the Basalt folder"));
         let start = unquote(&start);
         if !start.is_empty() && std::path::Path::new(start).is_dir() {
             dialog = dialog.set_directory(start);

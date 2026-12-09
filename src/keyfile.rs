@@ -6,6 +6,8 @@ use std::process::Command;
 
 use base64::Engine;
 
+use crate::i18n::pick;
+
 /// CREATE_NO_WINDOW：執行 icacls 時不閃出主控台視窗。
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -27,8 +29,15 @@ pub fn write_key(path: &Path, key: &str) -> io::Result<()> {
     // 先建空檔並收權限，最後才寫入 key：這樣 key 從來沒有以預設權限存在過磁碟上。
     fs::write(path, "")?;
 
-    let user = std::env::var("USERNAME")
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "缺少 USERNAME 環境變數"))?;
+    let user = std::env::var("USERNAME").map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::Other,
+            pick(
+                "缺少 USERNAME 環境變數",
+                "The USERNAME environment variable is missing.",
+            ),
+        )
+    })?;
     let grant = format!("{}:F", user);
     // /reset 先清掉建檔時被展開成「明確項目」的父目錄權限（/inheritance:r 只移除繼承來的），
     // 再關掉繼承並只授權給目前使用者。
@@ -48,11 +57,19 @@ fn run_icacls(path: &Path, args: &[&str]) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::Other,
-        format!(
-            "icacls {} 失敗（exit {}）：{}",
-            args.join(" "),
-            output.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&output.stdout).trim()
+        pick(
+            &format!(
+                "icacls {} 失敗（exit {}）：{}",
+                args.join(" "),
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stdout).trim()
+            ),
+            &format!(
+                "icacls {} failed (exit {}): {}",
+                args.join(" "),
+                output.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&output.stdout).trim()
+            ),
         ),
     ))
 }
@@ -74,6 +91,7 @@ pub fn read_key(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -200,6 +218,20 @@ mod tests {
         let key = generate_key();
         write_key(&path, &key).unwrap();
         assert_eq!(read_key(&path).unwrap(), Some(key));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn the_icacls_failure_message_is_english_without_cjk() {
+        let dir = temp_dir("icacls-fail");
+        // 不存在的檔案讓 icacls 失敗，錯誤文字會走 pick() 的分支。
+        let missing = dir.join("nope").join("api-key.txt");
+        i18n::with_lang(Lang::En, || {
+            let text = run_icacls(&missing, &["/reset"]).unwrap_err().to_string();
+            assert!(!i18n::has_cjk(&text), "英文錯誤含中文：{}", text);
+            assert!(text.contains("icacls"), "應含 icacls：{}", text);
+            assert!(text.contains("failed"), "應含 failed：{}", text);
+        });
         cleanup(&dir);
     }
 }

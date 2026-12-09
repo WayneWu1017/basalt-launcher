@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::pick;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct EnvVar {
@@ -22,6 +24,10 @@ pub struct Settings {
     pub effort_end: bool,
     pub extra_args: String,
     pub close_stops_basalt: bool,
+    /// Minimising the control window hides it in the tray instead of leaving a taskbar button.
+    pub minimize_to_tray: bool,
+    /// `auto` (follow Windows), `zh-TW` or `en`.
+    pub language: String,
     pub key_file: String,
 }
 
@@ -42,6 +48,8 @@ impl Default for Settings {
             effort_end: false,
             extra_args: String::new(),
             close_stops_basalt: true,
+            minimize_to_tray: false,
+            language: "auto".to_string(),
             key_file: settings_dir()
                 .join("api-key.txt")
                 .to_string_lossy()
@@ -77,20 +85,35 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
 pub fn validate(s: &Settings) -> Vec<String> {
     let mut problems = Vec::new();
     if s.port == 0 {
-        problems.push("port 不可為 0".to_string());
+        problems.push(pick("port 不可為 0", "port cannot be 0"));
     }
     if s.host.trim().is_empty() {
-        problems.push("host 不可為空".to_string());
+        problems.push(pick("host 不可為空", "host cannot be empty"));
+    }
+    if !crate::i18n::is_valid_setting(&s.language) {
+        problems.push(pick(
+            "language 只能是 auto、zh-TW 或 en",
+            "language must be auto, zh-TW or en",
+        ));
     }
     for entry in &s.allowed_hosts {
         if entry.is_empty() {
-            problems.push("allowed_hosts 有空白項目".to_string());
+            problems.push(pick("allowed_hosts 有空白項目", "allowed_hosts has an empty entry"));
         } else if entry.contains("://") {
-            problems.push(format!("allowed_hosts 項目含網址 scheme：{}", entry));
+            problems.push(pick(
+                &format!("allowed_hosts 項目含網址 scheme：{}", entry),
+                &format!("allowed_hosts entry contains a URL scheme: {}", entry),
+            ));
         } else if entry.chars().any(char::is_whitespace) {
-            problems.push(format!("allowed_hosts 項目含空白：{}", entry));
+            problems.push(pick(
+                &format!("allowed_hosts 項目含空白：{}", entry),
+                &format!("allowed_hosts entry contains whitespace: {}", entry),
+            ));
         } else if has_port(entry) {
-            problems.push(format!("allowed_hosts 項目含連接埠：{}", entry));
+            problems.push(pick(
+                &format!("allowed_hosts 項目含連接埠：{}", entry),
+                &format!("allowed_hosts entry contains a port: {}", entry),
+            ));
         }
     }
     problems
@@ -113,7 +136,12 @@ fn parse_settings(text: &str) -> Result<Settings, String> {
             let detail = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
                 .ok()
                 .and_then(|map| pinpoint_bad_field(&map))
-                .map(|field| format!("欄位 {} 的值無效", field))
+                .map(|field| {
+                    pick(
+                        &format!("欄位 {} 的值無效", field),
+                        &format!("Invalid value for field {}", field),
+                    )
+                })
                 .unwrap_or_else(|| e.to_string());
             Err(detail)
         }
@@ -135,6 +163,7 @@ fn pinpoint_bad_field(map: &serde_json::Map<String, serde_json::Value>) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -303,5 +332,69 @@ mod tests {
         let err = load(&path).unwrap_err();
         assert!(err.contains("port"), "錯誤訊息應提到 port：{}", err);
         cleanup(&dir);
+    }
+
+    #[test]
+    fn validation_problems_are_english_without_cjk() {
+        let s = Settings {
+            port: 0,
+            host: "".to_string(),
+            allowed_hosts: vec![
+                "".to_string(),
+                "http://example.com".to_string(),
+                "has space".to_string(),
+                "127.0.0.1:8080".to_string(),
+            ],
+            ..Default::default()
+        };
+        i18n::with_lang(Lang::En, || {
+            let problems = validate(&s);
+            assert_eq!(problems.len(), 6, "{:?}", problems);
+            for text in &problems {
+                assert!(!i18n::has_cjk(text), "英文訊息含中文：{}", text);
+            }
+            let joined = problems.join("\n");
+            for word in ["port", "host", "empty", "scheme", "whitespace", "allowed_hosts"] {
+                assert!(joined.contains(word), "應含 {}: {:?}", word, joined);
+            }
+            assert!(joined.contains("127.0.0.1:8080"), "{:?}", joined);
+        });
+    }
+
+    #[test]
+    fn a_bad_field_names_the_field_in_english() {
+        let dir = temp_dir("bad-field-en");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"port": "not-a-port"}"#).unwrap();
+        i18n::with_lang(Lang::En, || {
+            let err = load(&path).unwrap_err();
+            assert!(
+                err.contains("Invalid value for field port"),
+                "英文錯誤應點出欄位：{}",
+                err
+            );
+            assert!(!i18n::has_cjk(&err), "英文錯誤含中文：{}", err);
+            assert!(err.contains(&path.display().to_string()), "錯誤應含路徑：{}", err);
+        });
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn validate_checks_the_language_and_old_files_default_to_auto() {
+        for ok in ["auto", "zh-TW", "en"] {
+            let s = Settings { language: ok.to_string(), ..Default::default() };
+            assert!(validate(&s).is_empty(), "{ok}");
+        }
+        let s = Settings { language: "klingon".to_string(), ..Default::default() };
+        assert_eq!(validate(&s).len(), 1);
+        crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            let p = validate(&s);
+            assert!(!crate::i18n::has_cjk(&p[0]), "{p:?}");
+        });
+        // A settings file written before the language and tray options existed still loads.
+        let old = parse_settings(r#"{"port": 9000, "host": "127.0.0.1"}"#).unwrap();
+        assert_eq!(old.language, "auto");
+        assert!(!old.minimize_to_tray);
+        assert_eq!(old.port, 9000);
     }
 }

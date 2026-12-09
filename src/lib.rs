@@ -12,3 +12,4 @@ pub mod tailscale;
 pub mod vram;
 pub mod process;
 pub mod discover;
+pub mod i18n;

@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::i18n::pick;
 use crate::settings::Settings;
 
 /// 要啟動的子行程：程式路徑、參數列、環境變數、工作目錄。
@@ -24,24 +25,36 @@ pub struct LaunchSpec {
 /// （`C:\\x\\y`）或改用正斜線（`C:/x/y`）。
 pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
     if s.basalt_dir.trim().is_empty() {
-        return Err("basalt_dir 不可為空，請先設定 Basalt 安裝目錄".to_string());
+        return Err(pick(
+            "basalt_dir 不可為空，請先設定 Basalt 安裝目錄",
+            "basalt_dir is empty. Set the Basalt installation folder first.",
+        ));
     }
     for var in &s.env {
         if var.name.is_empty() {
-            return Err("環境變數名稱不可為空".to_string());
+            return Err(pick(
+                "環境變數名稱不可為空",
+                "Environment variable name cannot be empty.",
+            ));
         }
         if var.name.contains('=') {
-            return Err(format!("環境變數名稱不可含 '='：{}", var.name));
+            return Err(pick(
+                &format!("環境變數名稱不可含 '='：{}", var.name),
+                &format!("Environment variable name cannot contain '=': {}", var.name),
+            ));
         }
         if var.name.chars().any(char::is_whitespace) {
-            return Err(format!("環境變數名稱不可含空白：{}", var.name));
+            return Err(pick(
+                &format!("環境變數名稱不可含空白：{}", var.name),
+                &format!("Environment variable name cannot contain whitespace: {}", var.name),
+            ));
         }
     }
     if s.effort_end && s.env.iter().any(|v| v.name == "BASALT_EFFORT_END") {
-        return Err(
-            "env 表已有 BASALT_EFFORT_END，與 effort_end 勾選衝突；請改用勾選或刪除該環境變數"
-                .to_string(),
-        );
+        return Err(pick(
+            "env 表已有 BASALT_EFFORT_END，與 effort_end 勾選衝突；請改用勾選或刪除該環境變數",
+            "The env list already has BASALT_EFFORT_END, which conflicts with the effort_end checkbox. Use the checkbox or remove that environment variable.",
+        ));
     }
 
     let basalt_dir = PathBuf::from(&s.basalt_dir);
@@ -61,8 +74,12 @@ pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
         args.push(OsString::from("--api-key-file"));
         args.push(OsString::from(s.key_file.as_str()));
     }
-    let extra = shell_words::split(&s.extra_args)
-        .map_err(|e| format!("extra_args 解析失敗：{}", e))?;
+    let extra = shell_words::split(&s.extra_args).map_err(|e| {
+        pick(
+            &format!("extra_args 解析失敗：{}", e),
+            &format!("Failed to parse extra_args: {}", e),
+        )
+    })?;
     args.extend(extra.into_iter().map(OsString::from));
 
     let mut env: Vec<(String, String)> = s
@@ -85,6 +102,7 @@ pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
     use crate::settings::EnvVar;
 
     #[test]
@@ -287,5 +305,47 @@ mod tests {
     fn empty_basalt_dir_is_an_error() {
         let s = Settings::default();
         assert!(build(&s, false).is_err());
+    }
+
+    #[test]
+    fn build_errors_are_english_without_cjk() {
+        let empty_dir = Settings::default();
+        let named = |env: Vec<EnvVar>| Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            env,
+            ..Default::default()
+        };
+        let cases: Vec<(Settings, bool, &str)> = vec![
+            (empty_dir, false, "basalt_dir"),
+            (named(vec![EnvVar { name: "".to_string(), value: "1".to_string() }]), false, "empty"),
+            (named(vec![EnvVar { name: "A=B".to_string(), value: "1".to_string() }]), false, "A=B"),
+            (named(vec![EnvVar { name: "A B".to_string(), value: "1".to_string() }]), false, "A B"),
+            (
+                Settings {
+                    basalt_dir: r"D:\basalt".to_string(),
+                    effort_end: true,
+                    env: vec![EnvVar { name: "BASALT_EFFORT_END".to_string(), value: "0".to_string() }],
+                    ..Default::default()
+                },
+                false,
+                "BASALT_EFFORT_END",
+            ),
+            (
+                Settings {
+                    basalt_dir: r"D:\basalt".to_string(),
+                    extra_args: "--foo \"a b".to_string(),
+                    ..Default::default()
+                },
+                false,
+                "extra_args",
+            ),
+        ];
+        i18n::with_lang(Lang::En, || {
+            for (s, has_key, word) in cases {
+                let err = build(&s, has_key).unwrap_err();
+                assert!(!i18n::has_cjk(&err), "英文錯誤含中文：{}", err);
+                assert!(err.contains(word), "應含 {}: {}", word, err);
+            }
+        });
     }
 }

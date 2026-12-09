@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::i18n::pick;
 use crate::keyfile;
 use crate::patch;
 use crate::portcheck::{self, PortOwner};
@@ -98,61 +99,98 @@ pub fn evaluate(s: &Settings, f: &Facts) -> Vec<Finding> {
     if !f.basalt_exe_exists {
         findings.push(block(
             "missing_basalt",
-            "找不到 basalt.exe，請確認 Basalt 資料夾位置是否正確。",
+            pick(
+                "找不到 basalt.exe，請確認 Basalt 資料夾位置是否正確。",
+                "Cannot find basalt.exe. Check that the Basalt folder is correct.",
+            ),
         ));
     }
     if !f.config_exists {
         findings.push(block(
             "missing_config",
-            format!(
-                "找不到設定檔 {}，請確認 Basalt 資料夾內的設定檔名稱是否正確。",
-                s.config_file
+            pick(
+                &format!(
+                    "找不到設定檔 {}，請確認 Basalt 資料夾內的設定檔名稱是否正確。",
+                    s.config_file
+                ),
+                &format!(
+                    "Cannot find the config file {}. Check that the config file name in the Basalt folder is correct.",
+                    s.config_file
+                ),
             ),
         ));
     }
     if !is_loopback(&s.host) && !f.key_present {
         findings.push(block(
             "no_key_exposed",
-            "綁定位址不是本機且沒有 API key，任何人都能連線，請先設定 API key 或改用本機位址。",
+            pick(
+                "綁定位址不是本機且沒有 API key，任何人都能連線，請先設定 API key 或改用本機位址。",
+                "The bind address is not local and there is no API key, so anyone could connect. Set an API key or use a local address.",
+            ),
         ));
     }
     if let Some(owner) = &f.port_owner {
         findings.push(block(
             "port_in_use",
-            format!(
-                "埠 {} 已被行程 {}（PID {}）占用，請關閉它或改用其他埠。",
-                s.port, owner.name, owner.pid
+            pick(
+                &format!(
+                    "埠 {} 已被行程 {}（PID {}）占用，請關閉它或改用其他埠。",
+                    s.port, owner.name, owner.pid
+                ),
+                &format!(
+                    "Port {} is in use by {} (PID {}). Close it or use a different port.",
+                    s.port, owner.name, owner.pid
+                ),
             ),
         ));
     } else if let Some(err) = &f.bind_error {
         findings.push(block(
             "cannot_bind",
-            format!(
-                "無法綁定 {}:{}（{}），請確認這個位址屬於這台電腦。",
-                s.host, s.port, err
+            pick(
+                &format!(
+                    "無法綁定 {}:{}（{}），請確認這個位址屬於這台電腦。",
+                    s.host, s.port, err
+                ),
+                &format!(
+                    "Cannot bind {}:{} ({}). Make sure this address belongs to this computer.",
+                    s.host, s.port, err
+                ),
             ),
         ));
     }
     for line in &f.missing_models {
         findings.push(block(
             "missing_model_file",
-            format!("模型檔 {} 不存在，請修正設定檔或補上檔案。", line),
+            pick(
+                &format!("模型檔 {} 不存在，請修正設定檔或補上檔案。", line),
+                &format!("Model file {} does not exist. Fix the config or add the file.", line),
+            ),
         ));
     }
     if is_tailscale_address(&s.host) && !matches!(f.tailscale, TailscaleState::Running(_)) {
         findings.push(block(
             "tailscale_down",
-            "host 是 Tailscale 位址但 Tailscale 沒有在執行，請先啟動 Tailscale 或改用本機位址。",
+            pick(
+                "host 是 Tailscale 位址但 Tailscale 沒有在執行，請先啟動 Tailscale 或改用本機位址。",
+                "The host is a Tailscale address but Tailscale is not running. Start Tailscale first or use a local address.",
+            ),
         ));
     }
     if f.vram_used_mib.map(|m| m > VRAM_WARN_MIB).unwrap_or(false) {
         findings.push(Finding {
             severity: Severity::Warn,
             code: "vram_busy",
-            message: format!(
-                "已用 VRAM 超過 {} MiB（目前 {} MiB），Basalt 可能載入模型失敗，請關閉其他程式。",
-                VRAM_WARN_MIB,
-                f.vram_used_mib.unwrap_or(0)
+            message: pick(
+                &format!(
+                    "已用 VRAM 超過 {} MiB（目前 {} MiB），Basalt 可能載入模型失敗，請關閉其他程式。",
+                    VRAM_WARN_MIB,
+                    f.vram_used_mib.unwrap_or(0)
+                ),
+                &format!(
+                    "Used VRAM is over {} MiB (currently {} MiB). Basalt may fail to load the model; close other programs.",
+                    VRAM_WARN_MIB,
+                    f.vram_used_mib.unwrap_or(0)
+                ),
             ),
         });
     }
@@ -160,7 +198,10 @@ pub fn evaluate(s: &Settings, f: &Facts) -> Vec<Finding> {
         findings.push(Finding {
             severity: Severity::Warn,
             code: "no_patch",
-            message: "已勾 effort_end 但沒有 patch，此選項不會生效，請先套用 patch。".to_string(),
+            message: pick(
+                "已勾 effort_end 但沒有 patch，此選項不會生效，請先套用 patch。",
+                "effort_end is checked but there is no patch, so this option has no effect. Apply the patch first.",
+            ),
         });
     }
     findings
@@ -217,6 +258,7 @@ fn block(code: &'static str, message: impl Into<String>) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{self, Lang};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -604,5 +646,95 @@ mod tests {
             message: "擋下".to_string(),
         }];
         assert!(has_block(&blocks));
+    }
+
+    #[test]
+    fn every_finding_message_is_english_without_cjk() {
+        // 一組事實同時觸發 evaluate 所有可能的 code。
+        let s = Settings {
+            host: "0.0.0.0".to_string(),
+            effort_end: true,
+            ..Default::default()
+        };
+        let f = Facts {
+            basalt_exe_exists: false,
+            config_exists: false,
+            key_present: false,
+            port_owner: Some(PortOwner {
+                pid: 4321,
+                name: "ollama.exe".to_string(),
+            }),
+            vram_used_mib: Some(3000),
+            tailscale: TailscaleState::NotRunning("Stopped".to_string()),
+            patch_present: Some(false),
+            bind_error: None,
+            missing_models: vec!["flash-next-xxs: models/x.basalt".to_string()],
+        };
+        let all_codes = ["missing_basalt", "missing_config", "no_key_exposed", "port_in_use", "missing_model_file", "vram_busy", "no_patch"];
+        let distinct = ["missing_basalt", "missing_config", "no_key_exposed", "port_in_use", "missing_model_file", "tailscale_down", "cannot_bind", "vram_busy", "no_patch"];
+
+        i18n::with_lang(Lang::En, || {
+            let findings = evaluate(&s, &f);
+            let found_codes: Vec<&str> = findings.iter().map(|x| x.code).collect();
+            for c in all_codes {
+                assert!(found_codes.contains(&c), "應有 {}: {:?}", c, found_codes);
+            }
+            assert_eq!(findings.len(), all_codes.len());
+            for finding in &findings {
+                assert!(!i18n::has_cjk(&finding.message), "{} 的英文訊息含中文：{}", finding.code, finding.message);
+            }
+
+            // cannot_bind 與 tailscale_down 各有自己的觸發條件。
+            let s2 = Settings {
+                host: "192.0.2.1".to_string(),
+                ..Default::default()
+            };
+            let f2 = Facts {
+                bind_error: Some("not valid".to_string()),
+                ..clean_facts()
+            };
+            let findings = evaluate(&s2, &f2);
+            assert!(codes(&findings).contains(&"cannot_bind"));
+            assert!(!i18n::has_cjk(&findings[0].message), "{}", findings[0].message);
+
+            let s3 = Settings {
+                host: "100.101.102.103".to_string(),
+                ..Default::default()
+            };
+            let findings = evaluate(&s3, &clean_facts());
+            let ts = block_of(&findings, "tailscale_down").expect("應有 tailscale_down");
+            assert!(!i18n::has_cjk(&ts.message), "{}", ts.message);
+
+            let mut found_codes = codes(&evaluate(&s, &f));
+            found_codes.extend(codes(&evaluate(&s2, &f2)));
+            found_codes.push("tailscale_down");
+            for c in distinct {
+                assert!(found_codes.contains(&c), "應觸發 {}: {:?}", c, found_codes);
+            }
+        });
+    }
+
+    #[test]
+    fn the_same_facts_in_chinese_still_give_chinese_messages() {
+        let s = Settings {
+            host: "0.0.0.0".to_string(),
+            effort_end: true,
+            ..Default::default()
+        };
+        let f = Facts {
+            basalt_exe_exists: false,
+            config_exists: false,
+            key_present: false,
+            vram_used_mib: Some(3000),
+            patch_present: Some(false),
+            ..clean_facts()
+        };
+        i18n::with_lang(Lang::ZhTw, || {
+            let findings = evaluate(&s, &f);
+            assert!(!findings.is_empty());
+            for finding in &findings {
+                assert!(i18n::has_cjk(&finding.message), "{} 的中文訊息應含中文：{}", finding.code, finding.message);
+            }
+        });
     }
 }

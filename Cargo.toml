@@ -3,6 +3,10 @@ name = "basalt-launcher"
 version = "0.1.0"
 edition = "2021"
 default-run = "basalt-launcher"
+description = "Unofficial Windows launcher for the Basalt local LLM server (work in progress)"
+license = "MIT"
+readme = "README.md"
+publish = false
 
 [lib]
 name = "basalt_launcher"

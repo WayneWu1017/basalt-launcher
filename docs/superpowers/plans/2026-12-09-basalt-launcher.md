@@ -130,14 +130,15 @@
 **Interfaces:**
 - Produces:
   - `portcheck::PortOwner { pub pid: u32, pub name: String }`
-  - `portcheck::parse_netstat(output: &str, port: u16) -> Option<u32>`（找 `LISTENING` 且本地位址埠正好是 `port` 的那一列，回 PID；`:80` 不能比對到 `:8080`）
+  - `portcheck::parse_netstat_for(output: &str, host: &str, port: u16) -> Option<u32>`（找接聽中、本地位址埠正好是 `port`、且位址會和 `host` 衝突的那一列，回 PID；`:80` 不能比對到 `:8080`。**同一個埠常有好幾個接聽者綁不同位址**（實測：Tailscale 綁 `100.x:47831`、別的程式綁 `127.0.0.1:47831`），所以要看位址：任一邊是 `0.0.0.0`／`::` 就衝突，否則位址要相同；不要比對 `LISTENING` 這個字，非英文版 Windows 會翻譯它，改看外部位址的埠是 `0`）
+  - `portcheck::parse_netstat(output: &str, port: u16) -> Option<u32>`（不管位址，第一個接聽者）
   - `portcheck::parse_tasklist_csv(output: &str, pid: u32) -> Option<String>`
-  - `portcheck::find_owner(port: u16) -> Option<PortOwner>`（執行 `netstat -ano -p TCP` 與 `tasklist /FI "PID eq N" /FO CSV /NH`）
+  - `portcheck::find_owner(host: &str, port: u16) -> Option<PortOwner>`（執行 `netstat -ano`（不加 `-p TCP`，那樣會漏掉 IPv6 接聽）與 `tasklist /FI "PID eq N" /FO CSV /NH`）
   - `portcheck::can_bind(host: &str, port: u16) -> Result<(), String>`（真的用 `TcpListener::bind((host, port))` 試一次再放掉；`Err` 內放系統的錯誤文字。原因：Basalt 對任何綁定失敗都只印 `port N is in use`，不能靠它判斷）
   - `vram::parse_used_mib(csv: &str) -> Option<u64>`（`nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits` 的輸出，多張卡加總）
   - `vram::used_mib() -> Option<u64>`（找不到 `nvidia-smi` 回 `None`）
 
-- [ ] **Step 1: 寫失敗的測試：** `parse_netstat_finds_the_listener`（用兩三列真實格式的 netstat 文字，含 `0.0.0.0:8080`、`[::]:8080`、`127.0.0.1:80` 與一列 `ESTABLISHED`）；`port_80_does_not_match_8080`；`parse_netstat_returns_none_when_free`；`parse_tasklist_reads_the_image_name`（`"basalt.exe","1234","Console","1","2,345 K"` → `basalt.exe`）；`parse_tasklist_handles_no_match`（`INFO: No tasks are running...` → `None`）；`vram_parses_one_and_many_gpus`（`875` → `875`；`875\n100` → `975`）；`vram_garbage_is_none`；`can_bind_succeeds_on_a_free_loopback_port`（先綁埠 `0` 取得空閒埠、放掉，再 `can_bind("127.0.0.1", 該埠)`）；`can_bind_fails_when_the_port_is_taken`（測試內持有一個監聽中的 `TcpListener`）；`can_bind_fails_for_an_address_not_on_this_pc`（`192.0.2.1`，這個位址保留給文件範例，不會是本機位址）。
+- [ ] **Step 1: 寫失敗的測試：** `parse_netstat_finds_the_listener`（用兩三列真實格式的 netstat 文字，含 `0.0.0.0:8080`、`[::]:8080`、`127.0.0.1:80` 與一列 `ESTABLISHED`）；`the_owner_is_the_listener_on_the_address_we_would_bind`（同一埠三個接聽者，`127.0.0.1` 與 `100.x` 各得各的 PID，區網位址得 `None`）；`a_translated_state_word_does_not_hide_the_listener`（狀態欄是中文也要找得到）；`an_ipv6_only_listener_is_found`；`port_80_does_not_match_8080`；`parse_netstat_returns_none_when_free`；`parse_tasklist_reads_the_image_name`（`"basalt.exe","1234","Console","1","2,345 K"` → `basalt.exe`）；`parse_tasklist_handles_no_match`（`INFO: No tasks are running...` → `None`）；`vram_parses_one_and_many_gpus`（`875` → `875`；`875\n100` → `975`）；`vram_garbage_is_none`；`can_bind_succeeds_on_a_free_loopback_port`（先綁埠 `0` 取得空閒埠、放掉，再 `can_bind("127.0.0.1", 該埠)`）；`can_bind_fails_when_the_port_is_taken`（測試內持有一個監聽中的 `TcpListener`）；`can_bind_fails_for_an_address_not_on_this_pc`（`192.0.2.1`，這個位址保留給文件範例，不會是本機位址）。
 - [ ] **Step 2:** `cargo test --lib portcheck` 與 `cargo test --lib vram`。Expected：FAIL。
 - [ ] **Step 3: 實作。** 外部指令同樣用 `CREATE_NO_WINDOW`。
 - [ ] **Step 4:** 同上。Expected：PASS。
@@ -165,7 +166,7 @@
 
 - [ ] **Step 1: 寫失敗的測試**（每條規則一個，另加組合）：`loopback_hosts`（`127.0.0.1`、`localhost`、`::1` 為真；`0.0.0.0`、`100.1.2.3`、`::` 為假）；`exposed_host_without_key_blocks`（`host = "0.0.0.0"`、`key_present = false` → 含 `no_key_exposed` 且為 `Block`）；`exposed_host_with_key_is_fine`；`loopback_without_key_is_fine`；`port_in_use_blocks_and_names_the_owner`（訊息含行程名稱與 PID）；`unbindable_address_blocks`（`bind_error = Some(..)`、無 `port_owner` → `cannot_bind`，訊息含 `host`；有 `port_owner` 時只出 `port_in_use`，不重複報）；`missing_model_file_blocks_and_names_it`（`missing_models = ["flash-next-xxs: models/x.basalt"]` → `missing_model_file`，訊息含 `flash-next-xxs`）；`missing_model_files_reads_the_config`（暫存目錄：一個存在、一個不存在、一個絕對路徑不存在 → 只回後兩個；設定檔缺或不是 JSON → 空）；`missing_exe_and_config_block`；`cgnat_range_boundaries`（`100.64.0.0` 與 `100.127.255.255` 是 Tailscale 位址；`100.63.255.255`、`100.128.0.0`、`10.0.0.1`、`example.test` 不是）；`tailscale_host_but_down_blocks`（`is_tailscale_address(host)` 為真，且 `tailscale` 為 `NotRunning`／`NotInstalled` → `tailscale_down`）；`tailscale_host_while_running_is_fine`；`vram_over_2048_warns_but_does_not_block`；`vram_exactly_2048_is_fine`；`unknown_vram_is_silent`；`effort_end_without_patch_warns`；`effort_end_with_patch_is_fine`；`all_clear_gives_no_findings`；`has_block_only_for_block`。
 - [ ] **Step 2:** `cargo test --lib checks`。Expected：FAIL。
-- [ ] **Step 3: 實作 `evaluate` 與 `gather_facts`。** `gather_facts` 的 `key_present` 用 `keyfile::read_key(&s.key_file)`；`port_owner` 只在 `portcheck::find_owner` 回 `Some` 時為 `Some`；`bind_error` 只在沒有 `port_owner` 且 `portcheck::can_bind(&s.host, s.port)` 回 `Err` 時為 `Some`；`missing_models` 用 `missing_model_files`。
+- [ ] **Step 3: 實作 `evaluate` 與 `gather_facts`。** `gather_facts` 的 `key_present` 用 `keyfile::read_key(&s.key_file)`；`port_owner` 只在 `portcheck::find_owner(&s.host, s.port)` 回 `Some` 時為 `Some`；`bind_error` 只在沒有 `port_owner` 且 `portcheck::can_bind(&s.host, s.port)` 回 `Err` 時為 `Some`；`missing_models` 用 `missing_model_files`。
 - [ ] **Step 4:** `cargo test --lib checks`。Expected：全部 PASS。
 - [ ] **Step 5: Commit** `feat: preflight checks`
 

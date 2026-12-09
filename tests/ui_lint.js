@@ -27,6 +27,7 @@ if (forbidden.test(js)) errors.push("app.js uses a forbidden API (innerHTML/oute
 const COMMANDS = new Set([
   "get_settings", "save_settings", "key_status", "generate_key", "set_key", "reveal_key",
   "run_checks", "detect_tailscale", "start", "stop", "status", "open_status",
+  "detect_basalt", "pick_folder", "list_configs",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
   if (!COMMANDS.has(m[1])) errors.push("app.js calls an unknown command: " + m[1]);
@@ -40,8 +41,10 @@ for (const m of js.matchAll(/(?:getElementById|byId)\(\s*['"]([^'"]+)['"]/g)) {
 const REQUIRED = [
   "statusDot", "statusText", "toggleBtn", "openStatusBtn", "viewUrl", "effortBadge", "patchBadge", "message",
   "checksList", "failurePanel", "failureCode", "failureLines", "modelsSection", "modelsBody",
-  "basaltDir", "configFile", "hostSelect", "hostCustom", "port", "allowedHosts", "envRows", "addEnvBtn",
-  "effortEnd", "extraArgs", "closeStops", "keyFile", "saveBtn", "redetectBtn", "tailscaleNote",
+  "basaltDir", "browseDirBtn", "detectDirBtn", "dirStatus", "dirCandidates", "configFile", "configSelect",
+  "hostSelect", "hostCustom", "hostHint", "port", "portList", "allowedHosts", "envRows", "addEnvBtn",
+  "effortEnd", "extraArgs", "closeBehavior", "keyFile", "advanced", "saveState", "keyRestartNote",
+  "redetectBtn", "tailscaleNote",
   "keyState", "keyInput", "generateKeyBtn", "saveKeyBtn", "revealKeyBtn", "copyKeyBtn",
 ];
 for (const id of REQUIRED) if (!ids.has(id)) errors.push("index.html is missing the required element id: " + id);

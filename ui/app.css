@@ -1,33 +1,21 @@
 :root {
-  color-scheme: light dark;
-  --bg: #f5f6f8;
-  --card: #ffffff;
-  --border: #d7dae0;
-  --text: #1c1e21;
-  --muted: #6b7280;
-  --primary: #2563eb;
-  --primary-text: #ffffff;
-  --danger: #dc2626;
-  --warn: #b45309;
-  --warn-bg: #fef3c7;
-  --danger-bg: #fee2e2;
-  --ok: #15803d;
-  --dot-grey: #9ca3af;
-  --dot-amber: #d97706;
-  --dot-green: #16a34a;
-  --dot-red: #dc2626;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #16181d;
-    --card: #21242b;
-    --border: #3a3f4a;
-    --text: #e5e7eb;
-    --muted: #9ca3af;
-    --danger-bg: #3f1d1d;
-    --warn-bg: #3a2c10;
-  }
+  color-scheme: dark;
+  --bg: #0E1114;
+  --surface: #151A1F;
+  --raised: #2A333C;
+  --line: #262E36;
+  --line-soft: #1C2329;
+  --fg: #E9ECEE;
+  --fg-2: #A7B0B8;
+  --fg-3: #7E8993;
+  --accent: #FF7A3D;
+  --accent-line: rgba(255, 122, 61, .45);
+  --ok: #A3B84B;
+  --warn: #E9C341;
+  --err: #D93A5B;
+  --info: #6E9CC9;
+  --font-sans: "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", sans-serif;
+  --font-mono: "Geist Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 
 * {
@@ -42,54 +30,148 @@ body {
 
 body {
   background: var(--bg);
-  color: var(--text);
-  font-family: "Segoe UI", system-ui, sans-serif;
+  color: var(--fg);
+  font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-x: hidden;
 }
 
-.page {
+.mono {
+  font-family: var(--font-mono);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ---- 頂部列 ---- */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--bg);
+}
+
+.topbarInner {
   max-width: 760px;
   margin: 0 auto;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 16px;
-}
-
-h2 {
-  font-size: 15px;
-  margin: 0 0 12px;
-}
-
-/* ---- 狀態列 ---- */
-
-.statusRow {
+  padding: 10px 16px;
   display: flex;
   align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.mark {
+  flex: none;
+  display: block;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.statusText {
+  font-family: var(--font-mono);
+  flex: none;
+}
+
+.viewUrl {
+  font-family: var(--font-mono);
+  color: var(--fg-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.viewUrl:empty {
+  display: none;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.subbar {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.subbarInner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 6px 16px 8px;
+  display: flex;
+  align-items: baseline;
   gap: 12px;
   flex-wrap: wrap;
 }
 
+.badges {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-3);
+  flex: none;
+}
+
+.badgeSep {
+  padding: 0 4px;
+}
+
+#effortBadge.on {
+  color: var(--accent);
+}
+
+.message {
+  margin: 0;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--fg-2);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.message.error {
+  color: var(--err);
+}
+
+/* ---- 狀態圓點 ---- */
+
 .dot {
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   flex: none;
   display: inline-block;
 }
 
-.dot-stopped { background: var(--dot-grey); }
-.dot-starting { background: var(--dot-amber); animation: pulse 1.4s ease-in-out infinite; }
-.dot-ready { background: var(--dot-green); }
-.dot-failed { background: var(--dot-red); }
+.dot-stopped { background: var(--fg-3); }
+.dot-starting { background: var(--warn); animation: pulse 1.4s ease-in-out infinite; }
+.dot-ready { background: var(--ok); }
+.dot-failed { background: var(--err); }
 
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -100,43 +182,346 @@ h2 {
   .dot-starting { animation: none; }
 }
 
-.statusText {
-  font-size: 16px;
-  font-weight: 600;
-  min-width: 5em;
-}
+/* ---- 內容 ---- */
 
-.viewUrl {
-  margin: 8px 0 0;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-  min-height: 1em;
-}
-
-.badges {
+.page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 16px 32px;
   display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.section {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.section:last-child,
+.settings > .section:last-of-type {
+  border-bottom: none;
+}
+
+details.section {
+  padding-top: 0;
+}
+
+details.section[open] {
+  padding-top: 16px;
+}
+
+.sectionTitle {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .08em;
+  color: var(--fg-2);
+  margin: 0 0 12px;
+}
+
+summary.sectionTitle {
+  cursor: pointer;
+  margin: 0;
+  padding: 16px 0;
+  list-style: none;
+}
+
+summary.sectionTitle::-webkit-details-marker {
+  display: none;
+}
+
+summary.sectionTitle::before {
+  content: "▸ ";
+}
+
+details[open] > summary.sectionTitle::before {
+  content: "▾ ";
+}
+
+/* ---- 設定列 ---- */
+
+.settings .section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 6px 16px;
+  align-items: start;
+}
+
+.rowLabel {
+  color: var(--fg-2);
+  font-size: 14px;
+  padding-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.rowBody {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.controlRow {
+  display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 10px;
+  min-width: 0;
 }
 
-.badge {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 13px;
-  background: var(--bg);
+.grow {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.port {
+  width: 110px;
+  flex: none;
+}
+
+.hint,
+.line {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
   overflow-wrap: anywhere;
 }
 
-.message {
-  margin: 10px 0 0;
+.line.ok {
+  color: var(--ok);
+  font-family: var(--font-mono);
+}
+
+.line.err {
+  color: var(--err);
+  font-family: var(--font-mono);
+}
+
+.line.warn {
+  color: var(--warn);
+}
+
+.line:empty {
+  display: none;
+}
+
+.saveState {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-3);
+  text-align: right;
   min-height: 1.4em;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
-.message.error {
-  color: var(--danger);
+.saveState.error {
+  color: var(--err);
+}
+
+/* ---- 資料夾候選 ---- */
+
+.candidates {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.candidates li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.candidatePath {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---- 表單 ---- */
+
+input[type="text"],
+input[type="number"],
+input[type="password"],
+select,
+textarea {
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+}
+
+input[type="text"],
+input[type="number"],
+input[type="password"],
+textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+select {
+  appearance: auto;
+  color-scheme: dark;
+}
+
+textarea {
+  resize: vertical;
+  width: 100%;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent-line);
+  outline-offset: 0;
+}
+
+/* ---- 開關 ---- */
+
+.switchLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.switch {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.switchTrack {
+  flex: none;
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--raised);
+  position: relative;
+  transition: background .15s ease;
+}
+
+.switchTrack::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--fg-2);
+  transition: transform .15s ease, background .15s ease;
+}
+
+.switch:checked + .switchTrack {
+  background: var(--accent);
+}
+
+.switch:checked + .switchTrack::after {
+  transform: translateX(14px);
+  background: var(--bg);
+}
+
+.switch:focus-visible + .switchTrack {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch:disabled + .switchTrack {
+  opacity: .5;
+}
+
+.switchText {
+  overflow-wrap: anywhere;
+}
+
+/* ---- 按鈕 ---- */
+
+button {
+  font: inherit;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--fg-3);
+}
+
+button.primary {
+  padding: 10px 28px;
+  font-size: 15px;
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+}
+
+button.primary:hover:not(:disabled) {
+  background: rgba(255, 122, 61, .12);
+  border-color: var(--accent-line);
+}
+
+button.primary.stop {
+  color: var(--fg);
+  border-color: var(--raised);
+}
+
+button.primary.stop:hover:not(:disabled) {
+  background: rgba(42, 51, 60, .5);
+  border-color: var(--raised);
+}
+
+button:disabled {
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.removeBtn {
+  flex: none;
+  padding: 4px 8px;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 /* ---- 檢查清單 ---- */
@@ -151,43 +536,34 @@ h2 {
 }
 
 .checks li {
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-left: 3px solid var(--fg-3);
+  padding: 2px 0 2px 10px;
+  color: var(--fg);
   overflow-wrap: anywhere;
 }
 
-.checks li.block {
-  color: var(--danger);
-  background: var(--danger-bg);
-}
+.checks li.block { border-left-color: var(--err); }
+.checks li.warn { border-left-color: var(--warn); }
+.checks li.ok { border-left-color: var(--ok); }
 
-.checks li.warn {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-.checks li.ok {
-  color: var(--ok);
-}
-
-/* ---- 失敗卡 ---- */
+/* ---- 失敗面板 ---- */
 
 .failureCode {
   margin: 0 0 8px;
-  font-weight: 600;
+  font-family: var(--font-mono);
 }
 
 .failureLines {
   margin: 0;
   padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
   max-height: 220px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 
@@ -202,166 +578,72 @@ h2 {
 .models td {
   text-align: left;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line-soft);
   overflow-wrap: anywhere;
 }
 
 .models th {
-  color: var(--muted);
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-3);
+}
+
+.models td:first-child {
+  font-family: var(--font-mono);
 }
 
 .pill {
   display: inline-block;
-  border-radius: 999px;
-  padding: 1px 10px;
+  border-radius: 4px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
   font-size: 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--fg-3);
+  color: var(--fg-3);
 }
 
-.pill-loaded {
-  color: var(--ok);
-  border-color: var(--ok);
-}
+.pill-loaded { color: var(--ok); border-color: var(--ok); }
+.pill-loading { color: var(--info); border-color: var(--info); }
+.pill-failed { color: var(--err); border-color: var(--err); }
 
-.pill-loading {
-  color: var(--primary);
-  border-color: var(--primary);
-}
+/* ---- 環境變數列 ---- */
 
-.pill-failed {
-  color: var(--danger);
-  border-color: var(--danger);
-}
-
-/* ---- 表單 ---- */
-
-.field {
-  margin-bottom: 14px;
-}
-
-.field label,
-.field .label {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.fieldCheck label {
+.envRows {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-weight: 400;
-}
-
-input[type="text"],
-input[type="number"],
-input[type="password"],
-select,
-textarea {
-  width: 100%;
-  max-width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-textarea {
-  resize: vertical;
-}
-
-#hostCustom {
-  margin-top: 6px;
-}
-
-.hint {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.rowActions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 8px;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .envRow {
   display: flex;
   gap: 8px;
   align-items: center;
-  margin-bottom: 6px;
-}
-
-.envRow input {
-  flex: 1;
   min-width: 0;
 }
 
-/* ---- 按鈕 ---- */
-
-button {
-  font: inherit;
-  padding: 6px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--text);
-  cursor: pointer;
+.envRow input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
-button:hover:not(:disabled) {
-  border-color: var(--primary);
+/* ---- 窄視窗 ---- */
+
+@media (max-width: 640px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rowLabel {
+    padding-top: 0;
+  }
 }
 
-button.primary {
-  padding: 10px 28px;
-  font-size: 16px;
-  font-weight: 600;
-  background: var(--primary);
-  color: var(--primary-text);
-  border-color: var(--primary);
-}
+/* A row without a label has a single child; keep it in the control column, not under the 180 px label. */
+.rowNoLabel > .rowBody { grid-column: 2; }
+@media (max-width: 640px) { .rowNoLabel > .rowBody { grid-column: 1; } }
 
-button.primary:hover:not(:disabled) {
-  filter: brightness(1.1);
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-
-.removeBtn {
-  padding: 4px 10px;
-  flex: none;
-}
-
-.keyState {
-  margin: 0 0 10px;
-  font-weight: 600;
-}
-
-.visuallyHidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
+/* <details> does not lay its content out as flex, so the 14 px gap of .section does not apply inside 進階. */
+details.section > .row { margin-top: 14px; }
+details.section > .row:first-of-type { margin-top: 0; }

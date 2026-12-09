@@ -216,7 +216,9 @@
 ### Task 10: Tauri 外殼與控制介面
 
 **Files:**
-- Create: `src/app.rs`（指令與狀態組合）、`ui/index.html`、`ui/app.js`、`ui/app.css`；Modify: `src/main.rs`、`src/lib.rs`、`tauri.conf.json`、`capabilities/default.json`
+- Create: `src/app.rs`（純函式，在函式庫裡）、`src/ipc.rs`（Tauri 指令，只在 bin 裡，`mod ipc;`）、`ui/index.html`、`ui/app.js`、`ui/app.css`；Modify: `src/main.rs`、`src/lib.rs`、`tauri.conf.json`（`app.withGlobalTauri: true`）、`capabilities/default.json`（`windows` 只列 `control`：載入遠端網址的狀態視窗不得有 IPC）、`Cargo.toml`（`tauri` 加 `tray-icon`）
+
+**拆法：** `app.rs` 與 `ui/*` 交給本機模型；`ipc.rs`／`main.rs`／設定檔由我寫（Tauri 2 的 API 它不熟，編譯過了也不代表行為對）。UI 顯示的所有來自 Basalt 的文字（模型名稱、輸出行）一律用 `textContent`，不得用 `innerHTML`。
 
 **Interfaces:**
 - Consumes: 前面所有模組。
@@ -226,13 +228,13 @@
   - `pub fn base_url(s: &Settings) -> String`（同 `view_url` 的位址規則，但沒有結尾的 `/`，給 `health` 用）
 - Tauri 指令（名稱固定，前端以此呼叫）：`get_settings`、`save_settings(settings)`、`key_status`（`{present}`）、`generate_key`（產生並寫入 `key_file`）、`set_key(key)`、`reveal_key`、`run_checks`（回 `Vec<Finding>`）、`detect_tailscale`、`start`（先 `run_checks`，有 `Block` 就回 `Err`）、`stop`、`status`（回 `{ state: RunState, models: Vec<ModelStatus>, effort_end_on: bool, patch_present: Option<bool>, view_url: String }`）、`open_status`。
 
-視窗與行為（spec §4.1、§4.6、§4.7）：控制視窗標籤 `control`（載入 `ui/index.html`）；狀態視窗標籤 `status`，在 `Ready` 後由 `open_status` 建立，載入 `view_url`，建立時帶 `initialization_script(key_init_script(key))`（沒有 key 就不注入）；系統匣有「顯示」「結束」；關閉控制視窗時，`close_stops_basalt` 為真 → `stop` 後結束，否則隱藏到系統匣。控制視窗顯示：狀態燈與文字、啟動／停止、所有設定欄位（`host` 下拉含「Tailscale 位址」且只在偵測為 `Running` 時出現，選了之後 `host` 填入 `ipv4`，`allowed_hosts` 自動補上 `dns_name`）、key 區（遮蔽、產生、顯示、複製）、檢查結果清單（`Block` 與 `Warn` 用不同樣式）、模型清單與狀態、常駐的「effort_end：開／關」與 patch 偵測結果、失敗時最後 `20` 行。
+視窗與行為（spec §4.1、§4.6、§4.7）：控制視窗標籤 `control`（載入 `ui/index.html`）；狀態視窗標籤 `status`，在 `Ready` 後由 `open_status` 建立，載入 `view_url`，建立時帶 `initialization_script(key_init_script(key))`（沒有 key 就不注入）；系統匣有「顯示」「結束」；關閉控制視窗時，`close_stops_basalt` 為真 → `stop` 後結束，否則隱藏到系統匣。控制視窗顯示：狀態燈與文字、啟動／停止、所有設定欄位（`host` 下拉含「Tailscale 位址」且只在偵測為 `Running` 時出現，選了之後 `host` 填入 `ipv4`；**不**動 `allowed_hosts`，有 key 時 Basalt 不做 Host 檢查，見 `docs/spikes.md` S4）、key 區（遮蔽、產生、顯示、複製）、檢查結果清單（`Block` 與 `Warn` 用不同樣式）、模型清單與狀態、常駐的「effort_end：開／關」與 patch 偵測結果、失敗時最後 `20` 行。
 
 - [ ] **Step 1: 寫失敗的測試**（`src/app.rs` 的 `#[cfg(test)]`）：`view_url_cases`（`127.0.0.1`→`http://127.0.0.1:8080/`；`0.0.0.0`→`http://127.0.0.1:8080/`；`::`→`http://127.0.0.1:8080/`；`100.101.102.103`、`port = 9000`→`http://100.101.102.103:9000/`；`::1`→`http://[::1]:8080/`）；`base_url_has_no_trailing_slash`；`init_script_escapes_the_key`（`a"b\c` → 精確等於 `try{sessionStorage.setItem("basalt.key","a\"b\\c")}catch(e){}`）；`init_script_cannot_break_out_of_the_string`（含 `</script>` 與換行的 key 產出的字串中，原文不以未跳脫的引號出現）。
 - [ ] **Step 2:** `cargo test --lib app`。Expected：FAIL。
 - [ ] **Step 3: 實作** `app.rs` 的三個純函式與其餘 Tauri 指令、`main.rs`、`ui/*`。UI 只用原生 HTML/JS（`window.__TAURI__.core.invoke`），輪詢 `status` 每秒一次；key 欄位預設 `type=password`。
 - [ ] **Step 4:** `cargo test`（整個專案）。Expected：全部 PASS；`cargo build` 成功。
-- [ ] **Step 5: 煙霧測試。** 執行 `target\debug\basalt-launcher.exe`，把 `basalt_dir` 設成 `D:\basalt\basalt-v0.7.1-windows-x64`、`port` 設 `18080`、`--lazy` 放進 `extra_args`，按啟動：Expected：狀態變成 `就緒`、狀態視窗開啟並顯示 Basalt 頁面、設了 key 時不跳出輸入 key 的提示；關閉控制視窗後 `tasklist | findstr basalt` 沒有任何 `basalt.exe`。行程是否消失、`/health` 是否回 `200` 由執行者自己查；視窗外觀執行者看不到，要請使用者看，不要自己宣稱「看起來正常」。
+- [ ] **Step 5: 煙霧測試。** 用 WebView2 的遠端除錯埠（環境變數 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`）加 Chrome DevTools Protocol 對視窗截圖、讀頁面文字、點按鈕，這樣執行者看得到視窗。執行 `target\debug\basalt-launcher.exe`，把 `basalt_dir` 設成 `D:\basalt\basalt-v0.7.1-windows-x64`、`port` 設 `18080`、`--lazy` 放進 `extra_args`，按啟動：Expected：狀態變成 `就緒`、狀態視窗開啟並顯示 Basalt 頁面、設了 key 時不跳出輸入 key 的提示；關閉控制視窗後 `tasklist | findstr basalt` 沒有任何 `basalt.exe`。行程是否消失、`/health` 是否回 `200` 由執行者自己查；視窗外觀執行者看不到，要請使用者看，不要自己宣稱「看起來正常」。
 - [ ] **Step 6: Commit** `feat: tauri shell, control window and status window`
 
 ### Task 11: 發行建置與手動驗證

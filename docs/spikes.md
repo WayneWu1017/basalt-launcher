@@ -65,6 +65,19 @@
 - 埠真的被另一個 Basalt 占用：同樣的訊息，同樣是退出碼 `2`。
 - 結論：**Basalt 對任何綁定失敗都只說 `port N is in use`**，無法靠訊息區分「埠被占用」和「位址不屬於這台電腦」。啟動器的啟動前檢查要自己用 `TcpListener::bind((host, port))` 試一次（`portcheck::can_bind`，Task 6／7），才能給出對的原因。「電腦剛開機、Tailscale 還沒就緒」這種情況也會落在這一類：Tailscale 位址綁不上。
 
-## 還沒驗證
+## S7 真實 basalt.exe 的行程樹，以及強制結束啟動器之後（Task 9，2026-12-09）
 
-- 未知項 3（`serve` 是否產生脫離的子行程）：留到 Task 9 的整合測試，用真實 `basalt.exe` 啟動後強制結束啟動器，再檢查行程樹。
+- 做法：用 `Supervisor` 啟動真實的 `basalt.exe serve --lazy --port 18080`（設定檔是拿掉不存在的模型的暫時副本），就緒後列出行程，再用 `std::process::abort()` 把啟動器硬砍（不跑任何收尾程式）。
+- 執行中：`basalt.exe` → `python.exe`，而在 18080 接聽的是**另一個**行程（PID 與前兩者都不同），所以子行程不只一層。就緒約 1.6 秒（`--lazy`，沒載入模型）。
+- 啟動器被硬砍後 3 秒：這些行程全部消失，18080 沒人接聽。
+- 按「停止」（`Supervisor::stop`）：同樣乾淨。
+- 結論：Job Object（`KILL_ON_JOB_CLOSE`）足以涵蓋 Basalt 的整棵行程樹，spec 未知項 3 解決。
+
+測試替身（`fake_basalt`）的變異檢查，證明整合測試不是空轉：
+- 拿掉 `KILL_ON_JOB_CLOSE` → `killing_the_launcher_kills_basalt_and_its_child` 失敗（`fake_basalt` 與它的孫行程在啟動器被砍後仍活著）。
+- 不把行程放進 Job → `stop_kills_the_grandchild` 失敗。
+- 順帶發現：行程不在 Job 裡時，`stop()` 原本會永遠卡住（無條件 `wait()`）；現在最多等 3 秒，之後改為直接結束子行程。
+
+## 已知限制
+
+- 從 `spawn` 到 `AssignProcessToJobObject` 之間有極短的空窗，這段時間內子行程自己啟動的行程不會被放進 Job。`basalt.exe` 要很久之後才會啟動它的引擎，所以實務上不會碰到；若要完全消除，需要用 `CREATE_SUSPENDED` 建立行程並在放進 Job 之後才恢復執行，標準函式庫做不到。

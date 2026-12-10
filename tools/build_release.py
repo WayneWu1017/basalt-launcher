@@ -27,7 +27,8 @@ def main():
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(([previous] if previous else []) + flags)
     subprocess.run(["cargo", "tauri", "build"], cwd=ROOT, env=env, check=True)
 
-    exe = (ROOT / "target" / "release" / "basalt-launcher.exe").read_bytes()
+    release = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve() / "release"
+    exe = (release / "basalt-launcher.exe").read_bytes()
     needles = {str(HOME): "the user profile path", HOME.name: "the user name"}
     bad = []
     for text, what in needles.items():
@@ -38,7 +39,7 @@ def main():
     if bad:
         sys.exit("The exe still contains the builder's identity: " + "; ".join(bad))
     print("scan ok: neither the user name nor the profile path is in the exe")
-    for f in sorted((ROOT / "target" / "release" / "bundle" / "nsis").glob("*-setup.exe")):
+    for f in sorted((release / "bundle" / "nsis").glob("*-setup.exe")):
         print("installer:", f)
 
 

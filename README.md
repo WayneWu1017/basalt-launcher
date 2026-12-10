@@ -67,7 +67,7 @@ Basalt 不做 Host／Origin 檢查）。
 
 ## 安裝
 
-執行 `Basalt Launcher_0.1.0_x64-setup.exe`（約 2.3 MiB，安裝程式介面是繁體中文）：
+執行 `Basalt Launcher_0.2.0_x64-setup.exe`（約 2.3 MiB，安裝程式介面是繁體中文）：
 
 - 只裝給目前的使用者（`%LOCALAPPDATA%\Basalt Launcher`），**不需要系統管理員權限**；會建立開始功能表與桌面捷徑。
 - 沒有簽章，Windows SmartScreen 可能跳出「無法辨識的應用程式」，按「其他資訊」→「仍要執行」。

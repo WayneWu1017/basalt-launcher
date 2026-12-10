@@ -1,2 +1,5 @@
 /target
 /gen
+# development notes stay on this machine; only the README screenshots are published
+/docs/*
+!/docs/images/

@@ -233,7 +233,7 @@ fn log_is_rotated_and_never_contains_the_key() {
 
 #[test]
 fn recognises_the_recorded_bind_error() {
-    // Real output recorded in docs/spikes.md (S5/S6).
+    // Real output recorded from Basalt.
     let lines = vec![
         "[server] legend   pp=prompt read  tg=generation".to_string(),
         "[server] error: port 18081 is in use (--port N)".to_string(),

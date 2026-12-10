@@ -546,6 +546,63 @@ summary:focus-visible {
 .checks li.warn { border-left-color: var(--warn); }
 .checks li.ok { border-left-color: var(--ok); }
 
+/* ---- 更新與新模型通知 ---- */
+
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.bannerText,
+.bannerTitle {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bannerTitle {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-2);
+  letter-spacing: .08em;
+}
+
+.bannerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.newsList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.newsList li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.newsList li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.newsList li button {
+  flex: none;
+  white-space: nowrap;
+}
+
 /* ---- 失敗面板 ---- */
 
 .failureCode {
@@ -650,3 +707,152 @@ details.section > .row:first-of-type { margin-top: 0; }
 
 /* A long path must wrap inside its own box; the button keeps its size and never breaks into two lines. */
 .candidates li button { flex: none; white-space: nowrap; }
+
+/* ---- 分頁 ---- */
+
+.tabbar {
+  border-bottom: 1px solid var(--line);
+}
+
+.tabbarInner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 16px;
+  display: flex;
+  gap: 4px;
+}
+
+.tabBtn {
+  padding: 8px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--fg-2);
+}
+
+.tabBtn:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--fg);
+}
+
+.tabBtn.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.tabPane {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.tabBasaltPane {
+  gap: 0;
+  min-height: 60vh;
+}
+
+.frameBox {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 60vh;
+}
+
+.frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 60vh;
+  border: none;
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.framePlaceholder {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px;
+  color: var(--fg-3);
+}
+
+/* ---- Log 分頁 ---- */
+
+.logToolbar {
+  display: flex;
+  align-items: center;
+}
+
+.logView {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  height: 70vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* ---- 通知：放在分頁列下面，每個分頁都看得到 ---- */
+
+.notices {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.notices .banner { margin: 8px 0; }
+.notices .newsList { max-height: 28vh; overflow: auto; }
+
+/* ---- Basalt 分頁：內嵌頁面撐滿視窗 ---- */
+
+body.onBasalt {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.onBasalt .topbar { flex: none; }
+
+body.onBasalt .page {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  padding: 0;
+  gap: 0;
+}
+
+body.onBasalt .tabBasaltPane,
+body.onBasalt .frameBox,
+body.onBasalt .frame {
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 0;
+}
+
+body.onBasalt .frameBox { display: flex; flex-direction: column; }
+
+#updateBanner:not([hidden]) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+}
+
+/* Log 分頁一樣填滿視窗，只有 log 本身捲動（上面有沒有通知條都一樣）。 */
+body.onLog { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+body.onLog .topbar { flex: none; }
+body.onLog .page { flex: 1 1 0; min-height: 0; width: 100%; box-sizing: border-box; padding-bottom: 12px; gap: 0; }
+body.onLog #tabLog { flex: 1 1 0; min-height: 0; gap: 8px; padding-top: 8px; }
+body.onLog .logView { flex: 1 1 0; min-height: 0; height: auto; }

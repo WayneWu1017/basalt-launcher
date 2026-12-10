@@ -14,7 +14,39 @@ window.I18N = (function () {
       "status.failed": "失敗",
       "btn.start": "啟動",
       "btn.stop": "停止",
-      "btn.openStatus": "開啟 Basalt 頁面",
+      "btn.checkUpdate": "檢查更新",
+
+      // update / news banners
+      "btn.update": "更新",
+      "btn.releaseNotes": "更新說明",
+      "update.available": "有新版 {latest}（目前 {current}）",
+      "update.running": "更新中…{step}{percent}",
+      "update.done": "更新完成",
+      "update.restartHint": "，重新啟動後生效",
+      "step.download": "下載",
+      "step.verify": "驗證",
+      "step.extract": "解壓",
+      "step.carry": "帶入設定",
+      "step.requirements": "安裝套件",
+      "step.hook": "更新後指令",
+      "news.title": "有新模型",
+      "news.repoNew": "新模型：{name}",
+      "news.fileNew": "新檔案：{repo}／{file}",
+      "news.fileUpdated": "重新上傳：{repo}／{file}",
+      "btn.look": "看看",
+      "btn.dismiss": "知道了",
+      "msg.upToDate": "已是最新版（{current}）",
+      "confirm.update": "確定要更新到 {latest} 嗎？",
+
+      // tabs
+      "tab.basalt": "Basalt",
+      "tab.settings": "設定",
+      "tab.log": "Log",
+
+      // embedded Basalt page
+      "placeholder.notStarted": "尚未啟動，按上方「啟動」後 Basalt 頁面會出現在這裡。",
+      "placeholder.starting": "啟動中…Basalt 頁面會在啟動完成後出現。",
+      "placeholder.failed": "啟動失敗，原因見「設定」分頁。",
 
       // badges
       "badge.effortOn": "effort_end：開",
@@ -108,6 +140,10 @@ window.I18N = (function () {
       "language.zhTw": "繁體中文",
       "language.en": "English",
 
+      // log
+      "log.previous.text": "看上一次啟動的",
+      "log.empty": "還沒有輸出",
+
       // advanced
       "row.env": "環境變數",
       "btn.add": "新增",
@@ -115,6 +151,8 @@ window.I18N = (function () {
       "env.valuePlaceholder": "值",
       "row.extraArgs": "額外參數",
       "hint.extraArgs": "用 shell 規則切詞：Windows 路徑請寫成雙反斜線（C:\\x\\y）或改用 /，含空白的值要加引號。",
+      "row.afterUpdate": "更新後指令",
+      "hint.afterUpdate": "每次更新完成後執行一次；{dir} 代表新版資料夾的路徑。",
       "row.allowedHosts": "允許的 Host 名稱",
       "hint.allowedHosts": "只有在沒設 API key 時才有作用；有 key 時 Basalt 不檢查 Host。",
       "row.keyFile": "API key 檔案",
@@ -142,7 +180,39 @@ window.I18N = (function () {
       "status.failed": "Failed",
       "btn.start": "Start",
       "btn.stop": "Stop",
-      "btn.openStatus": "Open Basalt page",
+      "btn.checkUpdate": "Check for updates",
+
+      // update / news banners
+      "btn.update": "Update",
+      "btn.releaseNotes": "Release notes",
+      "update.available": "New version {latest} (current {current})",
+      "update.running": "Updating… {step}{percent}",
+      "update.done": "Update finished",
+      "update.restartHint": "; it takes effect after a restart",
+      "step.download": "downloading",
+      "step.verify": "verifying",
+      "step.extract": "extracting",
+      "step.carry": "carrying over files",
+      "step.requirements": "installing packages",
+      "step.hook": "after-update command",
+      "news.title": "New models available",
+      "news.repoNew": "New model: {name}",
+      "news.fileNew": "New file: {repo} / {file}",
+      "news.fileUpdated": "Re-uploaded: {repo} / {file}",
+      "btn.look": "Look",
+      "btn.dismiss": "Dismiss",
+      "msg.upToDate": "Up to date ({current})",
+      "confirm.update": "Update to {latest} now?",
+
+      // tabs
+      "tab.basalt": "Basalt",
+      "tab.settings": "Settings",
+      "tab.log": "Log",
+
+      // embedded Basalt page
+      "placeholder.notStarted": "Not started yet. Press “Start” above and the Basalt page will appear here.",
+      "placeholder.starting": "Starting… the Basalt page appears once it is ready.",
+      "placeholder.failed": "Start failed; see the “Settings” tab for the reason.",
 
       // badges
       "badge.effortOn": "effort_end: on",
@@ -236,6 +306,10 @@ window.I18N = (function () {
       "language.zhTw": "繁體中文",
       "language.en": "English",
 
+      // log
+      "log.previous.text": "Show the previous run",
+      "log.empty": "No output yet",
+
       // advanced
       "row.env": "Environment variables",
       "btn.add": "Add",
@@ -243,6 +317,8 @@ window.I18N = (function () {
       "env.valuePlaceholder": "Value",
       "row.extraArgs": "Extra arguments",
       "hint.extraArgs": "Split by shell rules: write Windows paths with double backslashes (C:\\x\\y) or use /, and quote values that contain spaces.",
+      "row.afterUpdate": "After-update command",
+      "hint.afterUpdate": "Run once after every update; {dir} is the path of the new folder.",
       "row.allowedHosts": "Allowed Host names",
       "hint.allowedHosts": "Only matters when no API key is set; with a key Basalt does not check Host.",
       "row.keyFile": "API key file",

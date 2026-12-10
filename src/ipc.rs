@@ -1,29 +1,45 @@
 //! The Tauri commands the control window calls. Names and shapes are the contract with ui/app.js
 //! (and with tests/ui_lint.js). Everything that touches the disk or runs a program goes through
 //! `spawn_blocking`, because a sync command would run on the main thread and freeze the window.
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State};
 
-use basalt_launcher::app::{base_url, key_init_script, view_url};
+use basalt_launcher::app::{base_url, view_url};
 use basalt_launcher::checks::{self, Finding};
 use basalt_launcher::health::{self, ModelStatus};
+use basalt_launcher::i18n::{self, pick, Lang};
 use basalt_launcher::keyfile;
+use basalt_launcher::logtail;
+use basalt_launcher::net;
+use basalt_launcher::news::{self, Snapshot};
 use basalt_launcher::patch;
 use basalt_launcher::process::{RunState, Supervisor};
 use basalt_launcher::settings::{self, Settings};
 use basalt_launcher::tailscale::{self, TailscaleState};
-use basalt_launcher::command;
-use basalt_launcher::discover;
-use basalt_launcher::i18n::{self, pick, Lang};
+use basalt_launcher::update::{self, Release, Step};
+use basalt_launcher::{command, discover};
 
 /// How long to wait for /health before giving up on a start. `--lazy` is ready in about two seconds;
 /// without it Basalt may prepare the first model before it answers.
 const READY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 讀 log 尾巴時最多讀這麼多 bytes。
+const LOG_TAIL_BYTES: u64 = 200 * 1024;
+
+/// 抓不到 release 時 `page` 用的地址。
+const RELEASES_PAGE: &str = "https://github.com/jesdga95/basalt/releases";
+
+/// 只有這兩個來源的連結可以用檔案總管開啟；其他一律拒絕。
+const LINK_PREFIXES: [&str; 2] = [
+    "https://github.com/jesdga95/basalt/",
+    "https://huggingface.co/",
+];
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +52,10 @@ pub struct AppState {
     pub minimize_to_tray: Arc<AtomicBool>,
     /// The tray and its two menu items, kept so their text can follow the language.
     tray: Arc<Mutex<Option<TrayParts>>>,
+    /// The last snapshot of the new-model check. `dismiss_news` marks it as seen so the notice goes away.
+    news_seen: Arc<Mutex<Option<Snapshot>>>,
+    /// Where the update thread reports itself. `None` when nothing runs.
+    update_progress: Arc<Mutex<Option<UpdateProgress>>>,
 }
 
 pub struct TrayParts {
@@ -53,6 +73,8 @@ impl AppState {
             started_with: Arc::new(Mutex::new(None)),
             minimize_to_tray: Arc::new(AtomicBool::new(false)),
             tray: Arc::new(Mutex::new(None)),
+            news_seen: Arc::new(Mutex::new(None)),
+            update_progress: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -62,15 +84,6 @@ impl AppState {
 
     fn key(&self, s: &Settings) -> Option<String> {
         keyfile::read_key(std::path::Path::new(&s.key_file)).ok().flatten()
-    }
-}
-
-/// The status window is built from the settings of one run (address and key are baked in), so it must
-/// not survive into the next run: after a stop and a restart with another host, port or key it would
-/// still show the old address. Destroying it here means `open_status` always builds a fresh one.
-fn close_status_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("status") {
-        let _ = w.destroy();
     }
 }
 
@@ -201,8 +214,7 @@ pub async fn detect_tailscale() -> Result<TailscaleState, String> {
 }
 
 #[tauri::command]
-pub async fn start(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    close_status_window(&app);
+pub async fn start(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
     blocking(move || {
         let s = st.load_settings()?;
@@ -228,8 +240,7 @@ pub async fn start(app: AppHandle, state: State<'_, AppState>) -> Result<(), Str
 }
 
 #[tauri::command]
-pub async fn stop(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    close_status_window(&app);
+pub async fn stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
     blocking(move || {
         st.supervisor.stop();
@@ -272,32 +283,6 @@ pub async fn status(state: State<'_, AppState>) -> Result<Status, String> {
         })
     })
     .await
-}
-
-#[tauri::command]
-pub async fn open_status(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let st = state.inner().clone();
-    let (url, key) = blocking(move || {
-        let s = st.started_with.lock().unwrap().clone().map(Ok).unwrap_or_else(|| st.load_settings())?;
-        let key = st.key(&s);
-        Ok((view_url(&s), key))
-    })
-    .await?;
-    if let Some(w) = app.get_webview_window("status") {
-        let _ = w.show();
-        let _ = w.set_focus();
-        return Ok(());
-    }
-    let parsed = url.parse().map_err(|e| format!("{}{e}", pick("網址不正確：", "Invalid address: ")))?;
-    let mut builder = WebviewWindowBuilder::new(&app, "status", WebviewUrl::External(parsed))
-        .title("Basalt")
-        .inner_size(1280.0, 860.0);
-    if let Some(key) = key {
-        // Runs before the page's own scripts, so the page finds the key and does not ask for it.
-        builder = builder.initialization_script(key_init_script(&key));
-    }
-    builder.build().map_err(|e| format!("{}{e}", pick("無法開啟視窗：", "Cannot open the window: ")))?;
-    Ok(())
 }
 
 /// Places worth looking at for a Basalt folder: next to the launcher, the user's usual folders, and the
@@ -387,4 +372,270 @@ pub async fn pick_folder(app: AppHandle, start: String) -> Result<Option<String>
 #[tauri::command]
 pub async fn list_configs(dir: String) -> Result<Vec<String>, String> {
     blocking(move || Ok(discover::list_configs(std::path::Path::new(unquote(&dir))))).await
+}
+
+// ---- 更新與新模型通知 ----
+
+/// 檢查更新與新模型：兩件事各自失敗各自記到 `errors`，不整個回 `Err`。`current` 用
+/// `update::current_version`；`page` 是 release 的 `page`，抓不到就用 release 頁的地址。
+/// 模型部分讀 `<basalt_dir>\<config_file>`，seen 檔是 `settings_dir()/news.json`，`get` 傳
+/// `net::get_text`；回來的 `Snapshot` 記在 `AppState` 給 `dismiss_news` 用。
+/// 沒設 `basalt_dir` 就兩者都略過。
+#[derive(Serialize)]
+pub struct UpdateInfo {
+    current: Option<String>,
+    latest: Option<String>,
+    newer: bool,
+    page: String,
+    news: news::News,
+    errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn check_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let settings = st.load_settings()?;
+        let mut errors: Vec<String> = Vec::new();
+        // 沒設 basalt_dir：更新與新模型檢查都略過。
+        if settings.basalt_dir.trim().is_empty() {
+            return Ok(UpdateInfo {
+                current: None,
+                latest: None,
+                newer: false,
+                page: RELEASES_PAGE.to_string(),
+                news: news::News::default(),
+                errors,
+            });
+        }
+        let current = update::current_version(Path::new(&settings.basalt_dir));
+        let mut latest = None;
+        let mut newer = false;
+        let mut page = RELEASES_PAGE.to_string();
+        let release: Result<Release, String> = net::get_text(update::LATEST_URL)
+            .and_then(|json| update::parse_release(&json));
+        match release {
+            Ok(release) => {
+                if let Some(text) = current.as_deref() {
+                    newer = update::is_newer(&release.tag, text);
+                }
+                if !release.page.is_empty() {
+                    page = release.page;
+                }
+                latest = Some(release.tag);
+            }
+            Err(e) => errors.push(e),
+        }
+        let mut news = news::News::default();
+        let config_path = Path::new(&settings.basalt_dir).join(&settings.config_file);
+        match std::fs::read_to_string(&config_path) {
+            Ok(config) => {
+                let seen_path = settings::settings_dir().join("news.json");
+                match news::check(&config, &seen_path, &net::get_text) {
+                    Ok((result, snapshot)) => {
+                        news = result;
+                        *st.news_seen.lock().unwrap() = Some(snapshot);
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+            Err(e) => errors.push(format!(
+                "{}{}: {e}",
+                pick("無法讀取設定檔 ", "Failed to read the config file "),
+                config_path.display()
+            )),
+        }
+        Ok(UpdateInfo { current, latest, newer, page, news, errors })
+    })
+    .await
+}
+
+/// `start_update` 與 `update_status` 共用：更新執行緒回報的進度。`step` 是
+/// `download|verify|extract|carry|requirements|hook` 或空字串；`percent` 是下載百分比
+/// （不知道就 `None`）。
+#[derive(Serialize, Clone)]
+pub struct UpdateProgress {
+    state: String,
+    step: String,
+    percent: Option<u8>,
+    message: String,
+}
+
+impl UpdateProgress {
+    fn running() -> Self {
+        UpdateProgress {
+            state: "running".to_string(),
+            step: String::new(),
+            percent: None,
+            message: String::new(),
+        }
+    }
+}
+
+fn step_name(step: Step) -> String {
+    match step {
+        Step::Download => "download".to_string(),
+        Step::Verify => "verify".to_string(),
+        Step::Extract => "extract".to_string(),
+        Step::CarryOver => "carry".to_string(),
+        Step::Requirements => "requirements".to_string(),
+        Step::Hook => "hook".to_string(),
+    }
+}
+
+/// 開始更新。已在 `running` → `Err`。重新抓 `LATEST_URL`（不信任前端傳來的東西）；不比目前新 →
+/// `Err`。開背景執行緒跑 `update::install`，`need_effort_end = settings.effort_end`，下載百分比用
+/// `net::download` 的 progress 更新。成功後**重新讀設定**、只改 `basalt_dir`、存檔，
+/// `state="done"`、`message`=新資料夾路徑；失敗 `state="failed"`、`message`=錯誤。
+#[tauri::command]
+pub async fn start_update(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    let st_for_blocking = st.clone();
+    // 檢查與標記 running 在同一個 lock 裡完成，任何網路工作之前。
+    {
+        let mut guard = state.update_progress.lock().unwrap();
+        if guard.as_ref().is_some_and(|p| p.state == "running") {
+            return Err(pick("更新已在進行中", "An update is already running"));
+        }
+        *guard = Some(UpdateProgress::running());
+    }
+    let result = blocking(move || -> Result<(String, Release, bool, String), String> {
+        let st = st_for_blocking;
+        let s = st.load_settings()?;
+        if s.basalt_dir.trim().is_empty() {
+            return Err(pick("尚未設定 Basalt 資料夾", "The Basalt folder is not set yet"));
+        }
+        // 不信任前端傳來的東西：重新抓 release，並確認真的比較新。
+        let release = update::parse_release(&net::get_text(update::LATEST_URL)?)?;
+        let current = update::current_version(Path::new(&s.basalt_dir)).ok_or_else(|| {
+            pick("無法判斷目前的 Basalt 版本，請確認資料夾內容完整", "Cannot determine the current Basalt version; check that the folder is intact")
+        })?;
+        if !update::is_newer(&release.tag, &current) {
+            return Err(pick("已經是目前最新版本", "Already up to date"));
+        }
+        Ok((s.basalt_dir, release, s.effort_end, s.after_update))
+    })
+    .await;
+    let (old_dir, release, need_effort_end, after_update) = match result {
+        Ok(value) => value,
+        Err(e) => {
+            // 執行緒還沒開始：把進度清回 idle。
+            *state.update_progress.lock().unwrap() = None;
+            return Err(e);
+        }
+    };
+    let progress = state.update_progress.clone();
+    std::thread::spawn(move || {
+        // 只有 install、重讀設定、存檔全部成功才算 done；任何失敗都不留 `?` 在執行緒裡。
+        let result: Result<PathBuf, String> = update::install(
+            &update::InstallRequest {
+                old_dir: Path::new(&old_dir),
+                release: &release,
+                after_update: &after_update,
+                need_effort_end,
+            },
+            &|url, dest| {
+                let progress = progress.clone();
+                net::download(url, dest, &move |done, total| {
+                    let percent = total
+                        .filter(|t| *t > 0)
+                        .map(|t| ((done.saturating_mul(100) / t).min(100)) as u8);
+                    let mut guard = progress.lock().unwrap();
+                    if let Some(p) = guard.as_mut() {
+                        p.percent = percent;
+                    }
+                })
+            },
+            &|step| {
+                let mut guard = progress.lock().unwrap();
+                if let Some(p) = guard.as_mut() {
+                    p.step = step_name(step);
+                    p.percent = None;
+                }
+            },
+        ).and_then(|new_dir| {
+            // 重新讀設定、只改 basalt_dir、存檔；其他欄位保持檔案上的樣子。
+            let mut updated = st.load_settings()?;
+            updated.basalt_dir = new_dir.to_string_lossy().into_owned();
+            settings::save(&st.settings_path, &updated)?;
+            Ok(new_dir)
+        });
+        let mut guard = progress.lock().unwrap();
+        if let Some(p) = guard.as_mut() {
+            p.step = String::new();
+            p.percent = None;
+            match result {
+                Ok(dir) => {
+                    p.state = "done".to_string();
+                    p.message = dir.to_string_lossy().into_owned();
+                }
+                Err(e) => {
+                    p.state = "failed".to_string();
+                    p.message = e;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// 更新進度。沒在更新時 `state` 是 `idle`。
+#[tauri::command]
+pub async fn update_status(state: State<'_, AppState>) -> Result<UpdateProgress, String> {
+    let guard = state.update_progress.lock().unwrap();
+    Ok(match guard.as_ref() {
+        Some(p) => p.clone(),
+        None => UpdateProgress {
+            state: "idle".to_string(),
+            step: String::new(),
+            percent: None,
+            message: String::new(),
+        },
+    })
+}
+
+/// 把上次新模型檢查的 Snapshot 記進 seen 檔（通知就此消失）。
+#[tauri::command]
+pub async fn dismiss_news(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let snapshot = st.news_seen.lock().unwrap().clone();
+        match snapshot {
+            Some(snapshot) => news::mark_seen(&settings::settings_dir().join("news.json"), &snapshot),
+            None => Ok(()),
+        }
+    })
+    .await
+}
+
+/// 用檔案總管開連結。只接受 `https://github.com/jesdga95/basalt/` 或 `https://huggingface.co/`
+/// 開頭，其他回 `Err`。
+#[tauri::command]
+pub async fn open_link(url: String) -> Result<(), String> {
+    if !LINK_PREFIXES.iter().any(|p| url.starts_with(p)) {
+        return Err(pick("不支援的連結", "Unsupported link"));
+    }
+    blocking(move || {
+        std::process::Command::new("explorer.exe")
+            .arg(&url)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| format!("{}{e}", pick("無法開啟連結：", "Cannot open the link: ")))?;
+        Ok(())
+    })
+    .await
+}
+
+/// Basalt 的 log 尾巴（最後 200 * 1024 bytes）。`previous` 是上一次啟動的
+/// `basalt.prev.log`，否則 `basalt.log`。檔案不存在回空字串。
+#[tauri::command]
+pub async fn read_log(previous: bool) -> Result<String, String> {
+    blocking(move || {
+        let name = if previous { "basalt.prev.log" } else { "basalt.log" };
+        Ok(logtail::read_tail(
+            &settings::settings_dir().join(name),
+            LOG_TAIL_BYTES,
+        ))
+    })
+    .await
 }

@@ -8,7 +8,7 @@
 A small Windows desktop launcher for [Basalt](https://github.com/jesdga95/basalt) (the Blackwell-only local LLM
 server forked from [Strata](https://github.com/Niko1221/Strata)). One click starts or stops Basalt; no more
 remembering environment variables. It also manages the host, port, API key and Tailscale binding, and embeds
-Basalt's own web page in a second window.
+Basalt's web page in one of its three tabs.
 
 ## Install
 
@@ -32,14 +32,31 @@ Download `Basalt Launcher_x.y.z_x64-setup.exe` from the [Releases](../../release
 3. Press **Start**. The pre-start checks list what blocks it (no key on a non-local address, port in use,
    cannot bind the address, a model file in the config does not exist…) and what only deserves a warning
    (VRAM already in use, Basalt without the effort_end patch…).
-4. When ready, Basalt's web page opens in its own window with the key already filled in.
+4. When ready, Basalt's web page appears in the first tab (Basalt) with the key already filled in. The second tab is Settings, the third is the console output of the running Basalt (or optionally the log from the previous run).
 5. Settings save automatically. Rarely used options (environment variables, extra arguments, allowed Host
    names, key file location) are under **Advanced**.
 6. **Language** can follow Windows or be set to English / 繁體中文. **Minimise to tray** and **When the window is
    closed** (stop Basalt and quit, or keep running in the tray) are in the Window section.
+7. Closing the window hides it in the tray by default on new installs; quit from the tray menu, which also stops Basalt. The setting can still make closing quit. Existing settings keep their old choice.
 
 However the launcher ends (even if it is killed), `basalt.exe` and its child processes end with it (a Windows
 Job Object).
+
+## Updates
+
+The launcher checks for updates at start, every 24 hours, and when you press the 'check for updates' button. A notice shows when GitHub has a newer Basalt release.
+
+One-click update: downloads the Windows zip, checks its SHA-256, unpacks into a NEW folder next to the old one, carries over the user's files (models as hard links, .venv, config files, extra DLLs in bin), runs pip install if requirements.txt changed, runs the optional after-update command ({dir} = new folder), then switches. The old folder is never touched, so you can point the folder setting back to it. If effort_end is on and the new folder has no patch, it does not switch.
+
+The after-update command (for example to re-apply a local patch) is in Settings > Advanced. The updated Basalt is used from its next start.
+
+## New model notice
+
+The launcher checks for new model repositories by the author on Hugging Face, plus new or re-uploaded .basalt files in the repositories your config file uses. The first check only records what exists. A notice only, nothing is downloaded.
+
+## Network
+
+The launcher contacts api.github.com, github.com and huggingface.co for the checks and updates; it sends no personal data.
 
 ## Security
 
@@ -49,7 +66,7 @@ Job Object).
   it never appears in the settings file, the logs or a child process's command line.
 - This is a personal tool, not a security-reviewed product. Check the risk yourself before exposing a server to a
   LAN or tailnet.
-- The Basalt window loads Basalt's web page (remote content). It has no access to the launcher's commands.
+- The Basalt tab loads Basalt's web page (remote content). It has no access to the launcher's commands.
 
 ## Status
 
@@ -64,6 +81,8 @@ Windows only. Rust 1.100 or newer.
     cargo test              # unit tests and integration tests (the latter start and kill a fake basalt process)
     node tests/ui_lint.js   # static checks for the UI
     cargo build --release
+
+UI behaviour tests (tests/ui_behavior.js) need jsdom (not a project dependency); the header comment of the file says how to run it.
 
 The installer: `cargo install tauri-cli --version "^2" --locked` (once), then `python tools/build_release.py` (the same as `cargo tauri build`, but it strips the builder's user name out of the embedded paths and scans the exe); the result is in
 `target\release\bundle\nsis\`. `python tools/gen_licenses.py` regenerates `THIRD-PARTY-LICENSES.md`;

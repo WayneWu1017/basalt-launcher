@@ -29,6 +29,8 @@ pub struct Settings {
     /// `auto` (follow Windows), `zh-TW` or `en`.
     pub language: String,
     pub key_file: String,
+    /// 更新完成後要執行的指令；`{dir}` 代表新版資料夾。空字串代表不執行。
+    pub after_update: String,
 }
 
 /// `%APPDATA%\basalt-launcher`
@@ -47,9 +49,10 @@ impl Default for Settings {
             env: Vec::new(),
             effort_end: false,
             extra_args: String::new(),
-            close_stops_basalt: true,
+            close_stops_basalt: false,
             minimize_to_tray: false,
             language: "auto".to_string(),
+            after_update: String::new(),
             key_file: settings_dir()
                 .join("api-key.txt")
                 .to_string_lossy()
@@ -203,8 +206,25 @@ mod tests {
         assert!(s.env.is_empty());
         assert!(!s.effort_end);
         assert_eq!(s.extra_args, "");
-        assert!(s.close_stops_basalt);
+        assert!(!s.close_stops_basalt);
         assert!(!s.key_file.is_empty());
+    }
+
+    #[test]
+    fn new_settings_hide_to_tray_on_close() {
+        let s = Settings::default();
+        assert!(!s.close_stops_basalt);
+        assert_eq!(s.after_update, "");
+    }
+
+    #[test]
+    fn old_settings_file_keeps_its_close_choice() {
+        let dir = temp_dir("old-close");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"close_stops_basalt": true}"#).unwrap();
+        let s = load(&path).unwrap();
+        assert!(s.close_stops_basalt);
+        cleanup(&dir);
     }
 
     #[test]
@@ -249,7 +269,7 @@ mod tests {
         assert_eq!(s.port, 9000);
         assert_eq!(s.host, "127.0.0.1");
         assert_eq!(s.config_file, "basalt_config.json");
-        assert!(s.close_stops_basalt);
+        assert!(!s.close_stops_basalt);
         cleanup(&dir);
     }
 

@@ -31,6 +31,9 @@ pub struct Settings {
     pub key_file: String,
     /// 更新完成後要執行的指令；`{dir}` 代表新版資料夾。空字串代表不執行。
     pub after_update: String,
+    /// 啟動時載入哪個模型（設定檔 `models[]` 的 alias，或 [`crate::models::LOAD_NOTHING`]）。
+    /// 空字串代表照設定檔的順序（第一個）。
+    pub startup_model: String,
 }
 
 /// `%APPDATA%\basalt-launcher`
@@ -53,6 +56,7 @@ impl Default for Settings {
             minimize_to_tray: false,
             language: "auto".to_string(),
             after_update: String::new(),
+            startup_model: String::new(),
             key_file: settings_dir()
                 .join("api-key.txt")
                 .to_string_lossy()
@@ -269,6 +273,7 @@ mod tests {
         assert_eq!(s.port, 9000);
         assert_eq!(s.host, "127.0.0.1");
         assert_eq!(s.config_file, "basalt_config.json");
+        assert_eq!(s.startup_model, "");
         assert!(!s.close_stops_basalt);
         cleanup(&dir);
     }

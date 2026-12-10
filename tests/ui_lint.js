@@ -143,6 +143,7 @@ const COMMANDS = new Set([
   "run_checks", "detect_tailscale", "start", "stop", "status",
   "detect_basalt", "pick_folder", "list_configs", "ui_language",
   "read_log", "check_updates", "start_update", "update_status", "dismiss_news", "open_link",
+  "config_models", "model_library", "start_download", "download_status", "cancel_download",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
   if (!COMMANDS.has(m[1])) errors.push("app.js calls an unknown command: " + m[1]);
@@ -169,6 +170,8 @@ const REQUIRED = [
   "keyState", "keyInput", "generateKeyBtn", "saveKeyBtn", "revealKeyBtn", "copyKeyBtn",
   "checkUpdateBtn", "updateBanner", "updateText", "updateBtn", "updateNotesBtn",
   "newsBanner", "newsList", "newsDismissBtn",
+  "startupModel", "librarySection", "libraryRefreshBtn", "libraryNote", "downloadBox",
+  "downloadText", "downloadBar", "downloadCancelBtn", "localModels", "remoteModels",
 ];
 for (const id of REQUIRED) if (!ids.has(id)) errors.push("index.html is missing the required element id: " + id);
 const seen = new Set();

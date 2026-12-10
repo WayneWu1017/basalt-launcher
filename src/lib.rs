@@ -16,4 +16,6 @@ pub mod i18n;
 pub mod logtail;
 pub mod net;
 pub mod news;
+pub mod models;
+pub mod download;
 pub mod update;

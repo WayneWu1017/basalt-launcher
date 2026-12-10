@@ -133,6 +133,16 @@
             <p class="hint" data-i18n="hint.configFile">Basalt 資料夾裡的設定檔；只列出內容是 Basalt 設定的 .json</p>
           </div>
         </div>
+
+        <div class="row">
+          <label class="rowLabel" for="startupModel" data-i18n="row.startupModel">啟動時載入</label>
+          <div class="rowBody">
+            <div class="controlRow">
+              <select id="startupModel"></select>
+            </div>
+            <p class="hint" data-i18n="hint.startupModel">Baseline 依順序載入；選別的就緒後才載入，「先不載入」則等第一次請求。</p>
+          </div>
+        </div>
       </section>
 
       <!-- 連線 -->
@@ -310,6 +320,24 @@
 
       <p id="saveState" class="saveState" role="status"></p>
     </div>
+    <!-- 模型庫（在設定卡後面，啟動中也能用） -->
+    <section id="librarySection" class="section">
+      <div class="libraryHead">
+        <h2 class="sectionTitle" data-i18n="section.library">模型庫</h2>
+        <button id="libraryRefreshBtn" type="button" class="secondary" data-i18n="btn.refresh">重新整理</button>
+      </div>
+      <p id="libraryNote" class="hint"></p>
+      <div id="downloadBox" class="downloadBox" hidden>
+        <span id="downloadText" class="downloadText"></span>
+        <progress id="downloadBar" max="100" value="0"></progress>
+        <button id="downloadCancelBtn" type="button" class="secondary" data-i18n="btn.cancelDownload">取消</button>
+      </div>
+      <h3 class="libraryTitle" data-i18n="library.downloaded">已下載</h3>
+      <ul id="localModels" class="libraryList"></ul>
+      <h3 class="libraryTitle" data-i18n="library.notDownloaded">還沒下載</h3>
+      <div id="remoteModels" class="libraryRepos"></div>
+    </section>
+
     </div><!-- /tabSettings -->
 
     <!-- Log -->
@@ -326,5 +354,15 @@
   </main>
   <script src="i18n.js"></script>
   <script src="app.js"></script>
+  <dialog id="confirmDialog" class="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <form method="dialog">
+      <h2 id="confirmTitle" class="confirmTitle"></h2>
+      <p id="confirmText" class="confirmText"></p>
+      <div class="confirmButtons">
+        <button id="confirmCancel" value="cancel" data-i18n="btn.cancel">取消</button>
+        <button id="confirmOk" value="ok" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

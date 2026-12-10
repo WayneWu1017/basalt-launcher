@@ -283,6 +283,62 @@ pub fn add_to_config(config_json: &str, file: &str, same_repo_files: &[String]) 
     Ok(Some(text))
 }
 
+/// 本端模型檔相對遠端的版本：Current（最新）、Outdated（有新版）、Unknown（查不出來）。
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Version {
+    Current,
+    Outdated,
+    Unknown,
+}
+
+/// 用雜湊記錄判斷版本：`cached` 是 [`crate::hashes::cached`] 記下的 sha256，`remote_sha` 是遠端的
+/// sha256。大小寫不拘：相同 → Current，不同 → Outdated，沒有記錄（None）→ Unknown。
+pub fn version_of(cached: Option<&str>, remote_sha: &str) -> Version {
+    match cached {
+        Some(hash) if hash.eq_ignore_ascii_case(remote_sha) => Version::Current,
+        Some(_) => Version::Outdated,
+        None => Version::Unknown,
+    }
+}
+
+/// 移除 models[] 裡所有檔名等於 `file` 的 entry，回 (新的 JSON, 被移除的 alias)。沒有就 Ok(None)。
+/// 被移除的 alias 缺少或空字串就用檔名。格式與 [`add_to_config`] 相同：pretty JSON（2 空格，結尾
+/// 換行），key 順序保持不變。不是物件或沒有 models 陣列 → Err。
+pub fn remove_from_config(config_json: &str, file: &str) -> Result<Option<(String, Vec<String>)>, String> {
+    let bad = || {
+        pick(
+            "設定檔格式不良：需要物件與 models 陣列",
+            "Bad config: expected an object with a models array",
+        )
+    };
+    let mut root: Value = serde_json::from_str(config_json).map_err(|_| bad())?;
+    let obj = root.as_object_mut().ok_or_else(bad)?;
+    let models = obj
+        .get_mut("models")
+        .and_then(|m| m.as_array_mut())
+        .ok_or_else(bad)?;
+    let mut removed = Vec::new();
+    models.retain(|entry| {
+        if entry_file(entry) != file {
+            return true;
+        }
+        let alias = entry
+            .get("alias")
+            .and_then(|v| v.as_str())
+            .filter(|a| !a.is_empty())
+            .unwrap_or(file);
+        removed.push(alias.to_string());
+        false
+    });
+    if removed.is_empty() {
+        return Ok(None);
+    }
+    let mut text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    text.push('\n');
+    Ok(Some((text, removed)))
+}
+
 /// 先把原檔複製成 `<檔名>.bak-launcher-<stamp>`，再寫 `<檔名>.tmp` 並 rename 蓋過原檔。
 pub fn save_config(path: &Path, new_text: &str, stamp: u64) -> Result<(), String> {
     let backup = path.with_file_name(format!(
@@ -586,6 +642,55 @@ mod tests {
         let out = super::add_to_config(r#"{"models": []}"#, "beta.basalt", &[]).unwrap().unwrap();
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["models"][0]["alias"], "beta");
+    }
+
+    #[test]
+    fn version_of_cases() {
+        // 相同 → Current（大小寫不拘）；不同 → Outdated；沒有記錄 → Unknown。
+        assert_eq!(super::version_of(Some("abc123"), "ABC123"), super::Version::Current);
+        assert_eq!(super::version_of(Some("abc123"), "abc123"), super::Version::Current);
+        assert_eq!(super::version_of(Some("abc123"), "def456"), super::Version::Outdated);
+        assert_eq!(super::version_of(None, "abc123"), super::Version::Unknown);
+    }
+
+    #[test]
+    fn remove_takes_matching_entries_and_keeps_order() {
+        let config = r#"{"api_key": "k", "models": [
+          {"alias": "A", "model": "models/a.basalt"},
+          {"alias": "B", "model": "models/b.basalt"},
+          {"model": "sub/a.basalt", "gpu": "0"},
+          {"alias": "D", "model": "models/d.basalt"}
+        ], "port": 8080}"#;
+        let (out, removed) = super::remove_from_config(config, "a.basalt").unwrap().expect("有移除");
+        // 兩個檔名相同的 entry 都移除；沒有 alias 的那筆用檔名；順序與頂層 key 不變。
+        assert_eq!(removed, vec!["A".to_string(), "a.basalt".to_string()]);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        let files: Vec<String> = parsed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["model"].as_str().unwrap().rsplit('/').next().unwrap().to_string())
+            .collect();
+        assert_eq!(files, vec!["b.basalt".to_string(), "d.basalt".to_string()]);
+        let key_at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+        assert!(key_at("\"api_key\"") < key_at("\"models\""));
+        assert!(key_at("\"models\"") < key_at("\"port\""));
+        // 格式與 add_to_config 相同：pretty、結尾換行。
+        assert!(out.ends_with('\n'));
+        assert!(out.contains("\n  \"models\""));
+        // 不是物件或沒有 models 陣列 → Err。
+        assert!(super::remove_from_config("[]", "a.basalt").is_err());
+        assert!(super::remove_from_config("{}", "a.basalt").is_err());
+        assert!(super::remove_from_config("not json", "a.basalt").is_err());
+    }
+
+    #[test]
+    fn remove_is_none_when_not_listed() {
+        let config = r#"{"models": [{"alias": "A", "model": "models/a.basalt"}]}"#;
+        // 檔名不同 → Ok(None)，設定檔原封不動。
+        assert_eq!(super::remove_from_config(config, "zzz.basalt").unwrap(), None);
+        // 空的 models 陣列也是 None。
+        assert_eq!(super::remove_from_config(r#"{"models": []}"#, "a.basalt").unwrap(), None);
     }
 
     #[test]

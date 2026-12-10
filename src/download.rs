@@ -116,7 +116,7 @@ pub fn download(
     }
     // 4. 驗 SHA-256（大小寫不拘比對）。
     progress(Phase::Verifying, 0);
-    let hash = verify(&part, progress, cancelled)?;
+    let hash = file_sha256(&part, &|n| progress(Phase::Verifying, n), cancelled)?;
     if !hash.eq_ignore_ascii_case(req.sha256) {
         let _ = fs::remove_file(&part);
         return Err(DownloadError::Failed(pick(
@@ -180,12 +180,13 @@ fn write_range(
     Ok(())
 }
 
-/// 算 `.part` 的 SHA-256，期間回報已算的 bytes 並檢查取消。
-fn verify(part: &Path, progress: &dyn Fn(Phase, u64), cancelled: &dyn Fn() -> bool) -> Result<String, DownloadError> {
-    let mut file = File::open(part).map_err(|_| {
+/// 算 `path` 的 SHA-256（小寫十六進位），期間以 `progress(已算的 bytes)` 回報並檢查 `cancelled()`；
+/// 開不了檔、讀取失敗回 `Err(Failed(..))`，取消回 `Err(Cancelled)`。
+pub fn file_sha256(path: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<String, DownloadError> {
+    let mut file = File::open(path).map_err(|_| {
         DownloadError::Failed(pick(
-            "找不到下載中的部分檔",
-            "The partial download file was not found",
+            "找不到要計算 SHA-256 的檔案",
+            "The file to hash was not found",
         ))
     })?;
     let mut hasher = Sha256::new();
@@ -196,7 +197,7 @@ fn verify(part: &Path, progress: &dyn Fn(Phase, u64), cancelled: &dyn Fn() -> bo
             DownloadError::Failed(format!(
                 "{}{}: {e}",
                 pick("無法讀取 ", "Failed to read "),
-                part.display()
+                path.display()
             ))
         })?;
         if n == 0 {
@@ -204,7 +205,7 @@ fn verify(part: &Path, progress: &dyn Fn(Phase, u64), cancelled: &dyn Fn() -> bo
         }
         hasher.update(&buf[..n]);
         done += n as u64;
-        progress(Phase::Verifying, done);
+        progress(done);
         if cancelled() {
             return Err(DownloadError::Cancelled);
         }

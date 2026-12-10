@@ -138,6 +138,8 @@ function renderStatus(status) {
   renderFailure(status);
   renderModels(status);
   setSettingsEnabled(name !== "Starting" && name !== "Ready");
+  // The delete buttons follow the state: Basalt running locks them, a stop unlocks them again.
+  if (name !== previousName) setLibraryButtonsEnabled();
   // A load error (a model that could not be loaded after start) is shown once per value.
   const loadError = status && typeof status.load_error === "string" ? status.load_error : "";
   if (loadError !== "" && loadError !== state.lastLoadError) {
@@ -955,6 +957,13 @@ async function refreshConfigModels() {
   renderLocalModels();
 }
 
+// Whether Basalt is running right now (starting counts as running).
+function basaltRunning() {
+  return state.lastStateName === "Starting" || state.lastStateName === "Ready";
+}
+
+// Every row of #localModels: the alias, its size, the version mark of the library's same-named
+// file and a delete button (plus an update button when a new version is out).
 function renderLocalModels() {
   const list = byId("localModels");
   while (list.firstChild) list.removeChild(list.firstChild);
@@ -966,6 +975,7 @@ function renderLocalModels() {
     list.appendChild(li);
     return;
   }
+  const libraryFiles = state.library && Array.isArray(state.library.files) ? state.library.files : [];
   for (const model of models) {
     const li = document.createElement("li");
     const name = document.createElement("span");
@@ -976,8 +986,30 @@ function renderLocalModels() {
     size.textContent = gbText(model.size);
     li.appendChild(name);
     li.appendChild(size);
+    // The version comes from the library's file with the same name; "unknown" (or no match, or
+    // no library yet) shows nothing.
+    const libFile = libraryFiles.find((f) => f.file === model.file);
+    if (libFile && libFile.version === "current") {
+      const mark = document.createElement("span");
+      mark.className = "libraryVersion";
+      mark.textContent = t("library.current");
+      li.appendChild(mark);
+    } else if (libFile && libFile.version === "outdated") {
+      const mark = document.createElement("span");
+      mark.className = "libraryNew";
+      mark.textContent = t("library.outdated");
+      li.appendChild(mark);
+      const updateBtn = document.createElement("button");
+      updateBtn.type = "button";
+      updateBtn.className = "secondary libraryBtn updateBtn";
+      updateBtn.textContent = t("btn.updateModel");
+      updateBtn.addEventListener("click", () => askUpdate(libFile));
+      li.appendChild(updateBtn);
+    }
+    li.appendChild(makeDeleteBtn(model.file));
     list.appendChild(li);
   }
+  setLibraryButtonsEnabled();
 }
 
 // One row of a repo: the file name without ".basalt", its size, a "new" mark for a repo or file
@@ -1015,6 +1047,10 @@ function addLibraryRow(container, repo, file, isNew) {
       btn.addEventListener("click", () => startDownload(repo, file));
     }
     row.appendChild(btn);
+  }
+  // A file that is on disk but not in the config can be deleted as well.
+  if (file.state === "present" && !file.in_config) {
+    row.appendChild(makeDeleteBtn(file.file));
   }
   const size = document.createElement("span");
   size.className = "librarySize mono";
@@ -1103,12 +1139,65 @@ let libraryPolling = false;
 let downloadTimer = null;
 let downloadPollPending = false;
 let downloadFile = "";
+let downloadIsCheck = false;  // the current poll run is a version check (state "checking"), not a download
 
-// All library buttons follow one flag: locked while a download runs. They stay usable while Basalt runs.
+// All library buttons follow one flag: locked while a download or a check runs. They stay usable
+// while Basalt runs, except the delete and update buttons: Basalt uses the model files, so those
+// wait for a stop.
 function setLibraryButtonsEnabled() {
   const locked = libraryPolling;
-  for (const btn of byId("librarySection").querySelectorAll(".libraryBtn")) btn.disabled = locked;
+  const running = basaltRunning();
+  for (const btn of byId("librarySection").querySelectorAll(".libraryBtn")) {
+    const waitStop = btn.classList.contains("deleteBtn") || btn.classList.contains("updateBtn");
+    btn.disabled = locked || (waitStop && running);
+    if (waitStop) {
+      btn.title = running ? t("library.stopFirst") : "";
+    }
+  }
   byId("libraryRefreshBtn").disabled = locked;
+  byId("libraryCheckBtn").disabled = locked;
+}
+
+// The delete button of one downloaded file: asks first (askDelete), then deletes and refreshes.
+function makeDeleteBtn(file) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "secondary libraryBtn deleteBtn";
+  btn.textContent = t("btn.delete");
+  btn.addEventListener("click", () => askDelete(file));
+  return btn;
+}
+
+// Ask before deleting: the file's size, and when it is a hard link, every other path of the same
+// file (they are deleted too). Then delete_model and a re-read of both lists.
+async function askDelete(file) {
+  if (libraryPolling || state.updating) return;
+  const res = await call("delete_info", { file });
+  if (!res.ok) return;
+  const info = res.value || {};
+  if (info.running) {
+    showMessage(t("msg.stopFirst"), true);
+    return;
+  }
+  let text = t("confirm.deleteText", { size: gbText(info.size) });
+  const otherLinks = Array.isArray(info.other_links) ? info.other_links : [];
+  if (otherLinks.length > 0) {
+    text += "\n" + t("confirm.deleteLinks", { links: otherLinks.join("\n") });
+  }
+  const yes = await askConfirm({ title: t("confirm.deleteTitle", { file }), text, ok: t("btn.delete") });
+  if (!yes) return;
+  const del = await call("delete_model", { file });
+  if (!del.ok) return;
+  // The backend cleared its own startup_model; if it was this file, forget it here too, otherwise
+  // the next autosave would write the old name back.
+  const startup = state.configModels || [];
+  if (startup.some((m) => m.file === file && m.alias === state.startupModel)) {
+    state.startupModel = "";
+    renderStartupOptions();
+  }
+  showMessage(t("msg.deleted", { file, size: gbText(del.value.freed) }), false);
+  await refreshConfigModels();
+  await refreshLibrary();
 }
 
 function downloadPercent(status) {
@@ -1121,6 +1210,8 @@ function renderDownloadStatus(status) {
   const state_ = typeof status.state === "string" ? status.state : "";
   const file = typeof status.file === "string" ? status.file : "";
   downloadFile = file;
+  // A "checking" status means the run is a version check, even if the check was started elsewhere.
+  if (state_ === "checking") downloadIsCheck = true;
   const total = typeof status.total === "number" ? status.total : 0;
   const done = typeof status.done === "number" ? status.done : 0;
   const percent = downloadPercent(status);
@@ -1128,16 +1219,21 @@ function renderDownloadStatus(status) {
   box.hidden = false;
   if (state_ === "verifying") {
     byId("downloadText").textContent = t("dl.verifying", { file, percent, done: (done / GB).toFixed(1), total: (total / GB).toFixed(1) });
+  } else if (state_ === "checking") {
+    byId("downloadText").textContent = t("dl.checking", { file, percent });
   } else {
     byId("downloadText").textContent = t("dl.downloading", { file, percent, done: (done / GB).toFixed(1), total: (total / GB).toFixed(1) });
   }
   byId("downloadBar").value = percent;
 }
 
-// Polls download_status every 500 ms until the backend leaves "downloading"/"verifying". The
-// final message and the refreshes happen once; transient poll errors are not shown.
-function startDownloadPolling() {
+// Polls download_status every 500 ms until the backend leaves "downloading"/"verifying"/"checking".
+// The final message and the refreshes happen once; transient poll errors are not shown.
+// `isCheck` is said by the caller: a check with nothing to hash is over before the first poll, so it
+// cannot be told from the status alone.
+function startDownloadPolling(isCheck = false) {
   libraryPolling = true;
+  downloadIsCheck = isCheck;
   setLibraryButtonsEnabled();
   byId("downloadBox").hidden = false;
   if (downloadTimer !== null) clearInterval(downloadTimer);
@@ -1148,23 +1244,27 @@ function startDownloadPolling() {
     try {
       const status = await invoke("download_status");
       const state_ = status && typeof status.state === "string" ? status.state : "idle";
-      if (state_ === "downloading" || state_ === "verifying") {
+      if (state_ === "downloading" || state_ === "verifying" || state_ === "checking") {
         renderDownloadStatus(status);
       } else if (!finished) {
         finished = true;
         clearInterval(timer);
         downloadTimer = null;
         libraryPolling = false;
+        const wasCheck = downloadIsCheck;
+        downloadIsCheck = false;
         setLibraryButtonsEnabled();
         byId("downloadBox").hidden = true;
         if (state_ === "done") {
-          showMessage(t("msg.downloadDone", { file: status.file || downloadFile }), false);
+          showMessage(wasCheck ? t("msg.checkDone") : t("msg.downloadDone", { file: status.file || downloadFile }), false);
         } else if (state_ === "failed") {
-          showMessage(t("msg.downloadFailed", { message: status.message || "" }), true);
+          showMessage(wasCheck ? t("msg.checkFailed", { message: status.message || "" })
+            : t("msg.downloadFailed", { message: status.message || "" }), true);
         } else if (state_ === "cancelled") {
-          showMessage(t("msg.downloadCancelled"), false);
+          showMessage(wasCheck ? t("msg.checkCancelled") : t("msg.downloadCancelled"), false);
         }
-        // The lists (and the config they were read from) change with the download.
+        // The lists (and the config they were read from) change with the download; a version
+        // check changes the versions the library reports.
         await refreshConfigModels();
         await refreshLibrary();
       }
@@ -1201,6 +1301,28 @@ async function startDownload(repo, file) {
   const res = await call("start_download", { repo, file: file.file });
   if (!res.ok) return;
   startDownloadPolling();
+}
+
+// Ask before updating an outdated model: the new version is downloaded and verified first, and
+// only then replaces the old one. Same guard as askDownload.
+async function askUpdate(libraryFile) {
+  if (libraryPolling || state.updating) return;
+  const yes = await askConfirm({
+    title: t("confirm.updateModelTitle", { file: libraryFile.file }),
+    text: t("confirm.updateModelText", { size: gbText(libraryFile.size) }),
+    ok: t("btn.updateModel"),
+  });
+  if (!yes || libraryPolling || state.updating) return;
+  startDownload(libraryFile.repo, libraryFile);
+}
+
+// The "check versions" button: hashes the downloaded model files in the background so the library
+// can say which ones are outdated. The same polling as downloads shows the progress.
+async function checkVersions() {
+  if (libraryPolling) return;
+  if (state.library === null) await refreshLibrary();
+  const res = await call("check_versions");
+  if (res.ok) startDownloadPolling(true);
 }
 
 // The backend keeps the .part; the polling that is already running sees "cancelled".
@@ -1439,6 +1561,7 @@ function wireEvents() {
 
   // The model library stays usable while Basalt runs.
   byId("libraryRefreshBtn").addEventListener("click", refreshLibrary);
+  byId("libraryCheckBtn").addEventListener("click", checkVersions);
   byId("downloadCancelBtn").addEventListener("click", cancelDownload);
 
   // The folder field: typing refreshes the config list after 500 ms and saves
@@ -1500,10 +1623,11 @@ async function init() {
   startUpdateChecks();
   // The model library is fetched in the background last: a slow network must not hold up init.
   refreshLibrary();
-  // A page reload during a download: the backend still says "downloading"/"verifying", so keep polling it.
+  // A page reload during a download or a version check: the backend still says
+  // "downloading"/"verifying"/"checking", so keep polling it.
   try {
     const download = await invoke("download_status");
-    if (download && (download.state === "downloading" || download.state === "verifying")) {
+    if (download && (download.state === "downloading" || download.state === "verifying" || download.state === "checking")) {
       startDownloadPolling();
     }
   } catch (e) {

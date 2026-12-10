@@ -18,4 +18,6 @@ pub mod net;
 pub mod news;
 pub mod models;
 pub mod download;
+pub mod hashes;
 pub mod update;
+pub mod links;

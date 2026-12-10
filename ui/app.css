@@ -879,6 +879,7 @@ body.onLog .logView { flex: 1 1 0; min-height: 0; height: auto; }
 .confirmText {
   margin: 0 0 18px;
   color: var(--fg-2);
+  white-space: pre-line;
 }
 
 .confirmButtons {
@@ -902,6 +903,13 @@ body.onLog .logView { flex: 1 1 0; min-height: 0; height: auto; }
 
 .libraryHead button {
   flex: none;
+}
+
+/* The refresh and check-versions buttons sit side by side at the right. */
+.libraryHeadButtons {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 #libraryNote:not(:empty) {

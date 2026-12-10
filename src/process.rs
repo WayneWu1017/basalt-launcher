@@ -42,8 +42,8 @@ pub enum RunState {
 const FLUSH_GRACE: Duration = Duration::from_millis(250);
 
 /// True when the output looks like Basalt failing to bind its address. Basalt prints
-/// `port N is in use` for every bind failure, including an address that is not on this PC
-/// (docs/spikes.md, S5/S6), so the caller should check the address itself before trusting it.
+/// `port N is in use` for every bind failure, including an address that is not on this PC, so the caller
+/// should check the address itself before trusting it.
 pub fn looks_like_bind_failure(lines: &[String]) -> bool {
     lines.iter().any(|l| l.contains("port") && l.contains("is in use"))
 }

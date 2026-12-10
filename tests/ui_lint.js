@@ -140,8 +140,9 @@ if (/[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/.test(jsNoComments)) {
 // The commands the Rust side provides (src/ipc.rs). Keep in sync with it.
 const COMMANDS = new Set([
   "get_settings", "save_settings", "key_status", "generate_key", "set_key", "reveal_key",
-  "run_checks", "detect_tailscale", "start", "stop", "status", "open_status",
+  "run_checks", "detect_tailscale", "start", "stop", "status",
   "detect_basalt", "pick_folder", "list_configs", "ui_language",
+  "read_log", "check_updates", "start_update", "update_status", "dismiss_news", "open_link",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
   if (!COMMANDS.has(m[1])) errors.push("app.js calls an unknown command: " + m[1]);
@@ -156,7 +157,9 @@ for (const m of js.matchAll(/(?:getElementById|byId)\(\s*['"]([^'"]+)['"]/g)) {
   if (!ids.has(m[1])) errors.push("app.js looks up an id that index.html does not have: " + m[1]);
 }
 const REQUIRED = [
-  "statusDot", "statusText", "toggleBtn", "openStatusBtn", "viewUrl", "effortBadge", "patchBadge", "message",
+  "statusDot", "statusText", "toggleBtn", "viewUrl", "effortBadge", "patchBadge", "message",
+  "tabBtnBasalt", "tabBtnSettings", "tabBtnLog", "tabBasalt", "tabSettings", "tabLog",
+  "basaltFrame", "framePlaceholder", "logView", "logPrevious", "afterUpdate",
   "checksList", "failurePanel", "failureCode", "failureLines", "modelsSection", "modelsBody",
   "basaltDir", "browseDirBtn", "detectDirBtn", "dirStatus", "dirCandidates", "configFile", "configSelect",
   "hostSelect", "hostCustom", "hostHint", "port", "portList", "allowedHosts", "envRows", "addEnvBtn",
@@ -164,6 +167,8 @@ const REQUIRED = [
   "keyFile", "advanced", "saveState", "keyRestartNote",
   "redetectBtn", "tailscaleNote",
   "keyState", "keyInput", "generateKeyBtn", "saveKeyBtn", "revealKeyBtn", "copyKeyBtn",
+  "checkUpdateBtn", "updateBanner", "updateText", "updateBtn", "updateNotesBtn",
+  "newsBanner", "newsList", "newsDismissBtn",
 ];
 for (const id of REQUIRED) if (!ids.has(id)) errors.push("index.html is missing the required element id: " + id);
 const seen = new Set();
@@ -187,7 +192,14 @@ if (!/<script[^>]*\ssrc="i18n\.js"/.test(html)) errors.push('index.html must loa
 }
 if (!/<link[^>]*href="app\.css"/.test(html)) errors.push('index.html must load <link href="app.css">');
 if (!/charset/i.test(html)) errors.push("index.html needs a charset declaration");
-if (/https?:\/\//.test(js) || /https?:\/\//.test(css) || /https?:\/\//.test(i18nJs)) errors.push("the UI must not reference remote URLs");
+// Remote URLs: only allowed in app.js, only the Hugging Face prefix used to build the model
+// links. Everywhere else nothing remote.
+{
+  const remote = /https?:\/\/[^"'\s]+/g;
+  const jsRemotes = (js.match(remote) || []).filter((u) => u !== "https://huggingface.co/");
+  if (jsRemotes.length > 0) errors.push("app.js must not reference remote URLs other than the Hugging Face prefix: " + jsRemotes.join(", "));
+  if (/https?:\/\//.test(css) || /https?:\/\//.test(i18nJs)) errors.push("the UI must not reference remote URLs");
+}
 if (!/__TAURI__/.test(js)) errors.push("app.js must use window.__TAURI__.core.invoke");
 
 if (errors.length) {

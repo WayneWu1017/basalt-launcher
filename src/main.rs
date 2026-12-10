@@ -5,6 +5,7 @@ mod ipc;
 
 use std::sync::atomic::Ordering;
 
+use basalt_launcher::app::frame_key_script;
 use basalt_launcher::i18n::pick;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -44,7 +45,12 @@ fn main() {
             ipc::start,
             ipc::stop,
             ipc::status,
-            ipc::open_status,
+            ipc::read_log,
+            ipc::check_updates,
+            ipc::start_update,
+            ipc::update_status,
+            ipc::dismiss_news,
+            ipc::open_link,
             ipc::detect_basalt,
             ipc::pick_folder,
             ipc::list_configs,
@@ -59,7 +65,9 @@ fn main() {
 
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("index.html".into()))
                 .title(pick("Basalt 啟動器", "Basalt Launcher"))
-                .inner_size(800.0, 920.0)
+                .initialization_script_for_all_frames(frame_key_script())
+                .disable_drag_drop_handler()
+                .inner_size(1200.0, 900.0)
                 .min_inner_size(520.0, 480.0)
                 .build()?;
 

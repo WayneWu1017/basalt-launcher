@@ -8,30 +8,40 @@ const state = {
   statusPollPending: false,
   lastStateName: null,      // last polled state name ("Stopped"/"Starting"/"Ready"/"Failed")
   hasStartedThisSession: false, // true after a start in this page session, until next stop
-  autoOpenedStatus: false,  // open_status already called for the current start
   toggleBusy: false,
+  activeTab: "Settings",    // "Basalt"/"Settings"/"Log"; the page starts on the settings tab
   tailscaleRunningIpv4: null,
   keyPresent: false,
   keyRevealed: false,
   checkTimer: null,
+  updateCheckTimer: null,   // the daily update/new-model check
   messageTimer: null,
   configNameTimer: null,
   dirInputTimer: null,
+  logTimer: null,           // while the log tab is open, refreshes the tail every second
+  logPrevious: false,       // show the log of the previous run instead of this one
+  logReadPending: false,
+  frameUrl: "",             // src last assigned to #basaltFrame; reassigning it would reload the page
   lastFindings: [],    // last check results, so a language change can redraw them
   lastTailscale: undefined,  // last detect_tailscale result, so a language change can redraw its line
+  updating: false,      // an update is running: the form and the update buttons stay locked
+  news: null,           // last check_updates news, so a language change can redraw the rows
+  lastInfo: null,       // last check_updates result, for the same reason
+  checkTimer: null,     // setInterval handle of the 24-hour check
 };
 
 function invoke(name, args) {
   return window.__TAURI__.core.invoke(name, args);
 }
 
-// Call a command; on rejection show the plain string message in #message (red).
-async function call(name, args) {
+// Call a command; on rejection show the plain string message in #message (red). Unless
+// options.silent is set, which keeps automatic background work from nagging the user.
+async function call(name, args, options) {
   try {
     return { ok: true, value: await invoke(name, args) };
   } catch (e) {
     const text = typeof e === "string" ? e : String(e);
-    showMessage(text, true);
+    if (!options || !options.silent) showMessage(text, true);
     return { ok: false, error: text };
   }
 }
@@ -72,7 +82,6 @@ function renderStatus(status) {
   const dot = byId("statusDot");
   const text = byId("statusText");
   const toggle = byId("toggleBtn");
-  const openBtn = byId("openStatusBtn");
   const viewUrl = byId("viewUrl");
 
   dot.className = "dot";
@@ -101,7 +110,17 @@ function renderStatus(status) {
     toggle.classList.remove("stop");
     viewUrl.textContent = "";
   }
-  openBtn.disabled = name !== "Ready";
+
+  // The tab follows the state only when it changes into Ready/Failed; repeated polls of the same
+  // state must not take the tab away from the user.
+  const previousName = state.lastStateName;
+  state.lastStateName = name;
+  if (name === "Ready" && previousName !== "Ready") {
+    showTab("Basalt");
+  } else if (name === "Failed" && previousName !== "Failed") {
+    showTab("Settings");
+  }
+  renderFrame(status);
 
   // badges
   const effortBadge = byId("effortBadge");
@@ -115,6 +134,87 @@ function renderStatus(status) {
   renderFailure(status);
   renderModels(status);
   setSettingsEnabled(name !== "Starting" && name !== "Ready");
+}
+
+// ---- embedded Basalt page ----
+
+// The frame embeds the Basalt web page. Its src is assigned only when it changes: assigning the
+// same src again would reload the page and throw away its session.
+function renderFrame(status) {
+  const frame = byId("basaltFrame");
+  const placeholder = byId("framePlaceholder");
+  const name = stateNameOf(status);
+  if (name === "Ready") {
+    const url = status.view_url || "";
+    if (url !== state.frameUrl) {
+      state.frameUrl = url;
+      if (url === "") frame.removeAttribute("src");
+      else frame.setAttribute("src", url);
+    }
+    frame.hidden = false;
+    placeholder.hidden = true;
+    return;
+  }
+  frame.hidden = true;
+  frame.removeAttribute("src");
+  state.frameUrl = "";
+  placeholder.hidden = false;
+  placeholder.textContent = t(
+    name === "Starting" ? "placeholder.starting"
+      : name === "Failed" ? "placeholder.failed"
+        : "placeholder.notStarted");
+}
+
+// Key handshake (security): the embedded page asks for the API key; only the exact frame window
+// asking from the exact view origin gets it, and only back to that origin (never "*").
+async function handleFrameMessage(event) {
+  const frame = byId("basaltFrame");
+  if (!frame || frame.hidden || state.frameUrl === "") return;
+  let expectedOrigin;
+  try {
+    expectedOrigin = new URL(state.frameUrl).origin;
+  } catch (e) {
+    return;
+  }
+  if (event.source !== frame.contentWindow) return;
+  if (event.origin !== expectedOrigin) return;
+  const data = event.data;
+  if (!data || data.type !== "basalt-launcher:need-key") return;
+  try {
+    const key = await invoke("reveal_key");
+    if (typeof key === "string" && key !== "") {
+      frame.contentWindow.postMessage({ type: "basalt-launcher:key", key }, event.origin);
+    }
+  } catch (e) {
+    // No key (or it is rejected): the embedded page keeps working without one.
+  }
+}
+
+// ---- tabs ----
+
+const TABS = [
+  ["Basalt", "tabBtnBasalt", "tabBasalt"],
+  ["Settings", "tabBtnSettings", "tabSettings"],
+  ["Log", "tabBtnLog", "tabLog"],
+];
+
+// Exactly one tab is visible. Opening the log tab starts reading its tail; leaving it stops.
+function showTab(name) {
+  document.body.classList.toggle("onBasalt", name === "Basalt");
+  document.body.classList.toggle("onLog", name === "Log");
+  state.activeTab = name;
+  for (const [key, btnId, paneId] of TABS) {
+    const active = key === name;
+    const btn = byId(btnId);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    byId(paneId).hidden = !active;
+  }
+  if (name === "Log") {
+    startLog();
+  } else {
+    stopLog();
+  }
 }
 
 function renderFailure(status) {
@@ -194,6 +294,8 @@ function renderChecks(findings) {
 const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior"];
 
 function setSettingsEnabled(enabled) {
+  // While an update runs the form stays locked no matter what the status poll says.
+  enabled = enabled && !state.updating;
   const inputs = byId("settingsCard").querySelectorAll("input, select, textarea, button");
   for (const el of inputs) el.disabled = !enabled;
   for (const id of ALWAYS_ENABLED) byId(id).disabled = false;
@@ -212,6 +314,7 @@ function fillSettingsForm(settings) {
   byId("allowedHosts").value = (settings.allowed_hosts || []).join("\n");
   byId("effortEnd").checked = Boolean(settings.effort_end);
   byId("extraArgs").value = settings.extra_args;
+  byId("afterUpdate").value = settings.after_update || "";
   byId("closeBehavior").value = settings.close_stops_basalt ? "stop" : "tray";
   byId("minimizeToTray").checked = Boolean(settings.minimize_to_tray);
   byId("languageSelect").value = settings.language || "auto";
@@ -246,6 +349,7 @@ function fillSettingsForm(settings) {
   // 進階 is opened automatically when something inside it is in use.
   const hasAdvanced = (settings.env || []).some((e) => e.name !== "" || e.value !== "")
     || (settings.extra_args || "").trim() !== ""
+    || (settings.after_update || "").trim() !== ""
     || (settings.allowed_hosts || []).length > 0;
   byId("advanced").open = hasAdvanced;
 }
@@ -280,6 +384,7 @@ function gatherSettings() {
     env,
     effort_end: byId("effortEnd").checked,
     extra_args: byId("extraArgs").value.trim(),
+    after_update: byId("afterUpdate").value.trim(),
     close_stops_basalt: byId("closeBehavior").value !== "tray",
     minimize_to_tray: byId("minimizeToTray").checked,
     language: byId("languageSelect").value,
@@ -604,6 +709,158 @@ function scheduleChecks() {
   }, 700);
 }
 
+// ---- update and new-model notices ----
+
+// Locks the settings form and the two update buttons while an update runs. The form lock goes
+// through setSettingsEnabled, which keeps it locked when the status poll redraws it.
+function setUpdating(updating) {
+  state.updating = updating;
+  byId("updateBtn").disabled = updating;
+  byId("checkUpdateBtn").disabled = updating;
+  setSettingsEnabled(state.lastStateName !== "Starting" && state.lastStateName !== "Ready");
+}
+
+const MODEL_PAGE_BASE = "https://huggingface.co/";
+
+// One news row: a text line plus a "look" button that opens the repo page on Hugging Face.
+function addNewsRow(text, repo) {
+  const li = document.createElement("li");
+  const span = document.createElement("span");
+  span.textContent = text;
+  const lookBtn = document.createElement("button");
+  lookBtn.type = "button";
+  lookBtn.className = "secondary";
+  lookBtn.textContent = t("btn.look");
+  lookBtn.addEventListener("click", () => { call("open_link", { url: MODEL_PAGE_BASE + repo }); });
+  li.appendChild(span);
+  li.appendChild(lookBtn);
+  byId("newsList").appendChild(li);
+}
+
+function renderNews(news) {
+  state.news = news;
+  const banner = byId("newsBanner");
+  const list = byId("newsList");
+  while (list.firstChild) list.removeChild(list.firstChild);
+  const repos = news && Array.isArray(news.new_repos) ? news.new_repos : [];
+  const files = news && Array.isArray(news.files) ? news.files : [];
+  if (repos.length === 0 && files.length === 0) {
+    banner.hidden = true;
+    return;
+  }
+  for (const repo of repos) addNewsRow(t("news.repoNew", { name: repo }), repo);
+  for (const file of files) {
+    const key = file.updated ? "news.fileUpdated" : "news.fileNew";
+    addNewsRow(t(key, { repo: file.repo, file: file.file }), file.repo);
+  }
+  banner.hidden = false;
+}
+
+function renderUpdateBanner(info) {
+  state.lastInfo = info;
+  const banner = byId("updateBanner");
+  const text = byId("updateText");
+  if (info && info.newer) {
+    text.textContent = t("update.available", { latest: info.latest, current: info.current || "" });
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+  }
+}
+
+// One check_updates. Errors are only shown when the user asked for the check (manual); the
+// automatic check stays silent and keeps what is on screen.
+async function doCheckUpdates(manual) {
+  const res = await call("check_updates", {}, { silent: !manual });
+  if (!res.ok) return;
+  const info = res.value;
+  if (manual) {
+    const errors = info && Array.isArray(info.errors) ? info.errors : [];
+    if (errors.length > 0) {
+      showMessage(errors.join("; "), true);
+    } else if (!info.newer) {
+      showMessage(t("msg.upToDate", { current: info.current || "" }), false);
+    }
+  }
+  renderUpdateBanner(info);
+  renderNews(info && info.news);
+}
+
+function startUpdateChecks() {
+  // Fire and forget: the check must not hold up the rest of init().
+  doCheckUpdates(false);
+  if (state.updateCheckTimer !== null) clearInterval(state.updateCheckTimer);
+  state.updateCheckTimer = setInterval(() => doCheckUpdates(false), 24 * 60 * 60 * 1000);
+}
+
+const UPDATE_STEPS = ["download", "verify", "extract", "carry", "requirements", "hook"];
+const STEP_KEYS = ["step.download", "step.verify", "step.extract", "step.carry", "step.requirements", "step.hook"];
+
+function updateProgressText(progress) {
+  const index = UPDATE_STEPS.indexOf(progress.step);
+  const step = index === -1 ? "" : t(STEP_KEYS[index]);
+  const percent = typeof progress.percent === "number" ? " " + progress.percent + "%" : "";
+  byId("updateText").textContent = t("update.running", { step: step, percent: percent });
+}
+
+async function onUpdateDone() {
+  // The backend switched basalt_dir: refill the form from the saved settings, otherwise the next
+  // autosave would write the old folder back.
+  setUpdating(false);
+  if (state.lastInfo) state.lastInfo = { ...state.lastInfo, newer: false };
+  const res = await call("get_settings");
+  if (res.ok) fillSettingsForm(res.value);
+  refreshConfigList();
+  runChecks(false);
+  byId("updateBanner").hidden = true;
+  let text = t("update.done");
+  if (state.lastStateName === "Ready" || state.lastStateName === "Starting") text += t("update.restartHint");
+  showMessage(text, false);
+}
+
+// Polls update_status every 500 ms while the backend reports "running".
+function startUpdatePolling() {
+  let pending = false;
+  const poll = async () => {
+    if (pending) return;
+    pending = true;
+    try {
+      const progress = await invoke("update_status");
+      if (progress.state === "running") {
+        updateProgressText(progress);
+      } else if (progress.state === "done") {
+        clearInterval(timer);
+        await onUpdateDone();
+      } else if (progress.state === "failed") {
+        clearInterval(timer);
+        setUpdating(false);
+        showMessage(typeof progress.message === "string" ? progress.message : "", true);
+      }
+    } catch (e) {
+      // Transient polling errors are not shown; the next tick retries.
+    } finally {
+      pending = false;
+    }
+  };
+  const timer = setInterval(poll, 500);
+  poll();
+}
+
+async function startUpdate() {
+  if (state.updating) return;
+  if (!window.confirm(t("confirm.update", { latest: state.lastInfo && state.lastInfo.latest ? state.lastInfo.latest : "" }))) return;
+  const res = await call("start_update");
+  if (!res.ok) return;
+  setUpdating(true);
+  startUpdatePolling();
+}
+
+// After a language change the JS-drawn banner texts are redrawn from the last data.
+function renderUpdateNotices() {
+  if (state.lastInfo) renderUpdateBanner(state.lastInfo);
+  if (state.news) renderNews(state.news);
+}
+
 // ---- polling ----
 
 async function pollStatus() {
@@ -611,23 +868,51 @@ async function pollStatus() {
   state.statusPollPending = true;
   try {
     const status = await invoke("status");
-    const name = stateNameOf(status);
     const previous = state.lastStateName;
-    state.lastStateName = name;
     lastStatus = status;
     renderStatus(status);
-
-    if (name === "Ready" && state.hasStartedThisSession && !state.autoOpenedStatus) {
-      state.autoOpenedStatus = true;
-      await invoke("open_status").catch(() => {});
-    }
-    if ((name === "Stopped" || name === "Failed") && previous !== name) {
+    if ((stateNameOf(status) === "Stopped" || stateNameOf(status) === "Failed") && previous !== stateNameOf(status)) {
       runChecks(false);
     }
   } catch (e) {
     // Transient polling errors are not shown; the next poll retries.
   } finally {
     state.statusPollPending = false;
+  }
+}
+
+// ---- log tab ----
+
+// While the log tab is open the tail is refreshed every second. Reading is silent: the file may
+// be missing and the next tick tries again.
+async function readLog() {
+  if (state.logReadPending) return;
+  state.logReadPending = true;
+  try {
+    const text = await invoke("read_log", { previous: state.logPrevious });
+    const view = byId("logView");
+    const content = typeof text === "string" && text !== "" ? text : t("log.empty");
+    // Follow the tail only when the user was already at the bottom.
+    const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+    view.textContent = content;
+    if (atBottom) view.scrollTop = view.scrollHeight;
+  } catch (e) {
+    // A transient read failure is not shown; the next tick retries.
+  } finally {
+    state.logReadPending = false;
+  }
+}
+
+function startLog() {
+  if (state.logTimer !== null) clearInterval(state.logTimer);
+  readLog();
+  state.logTimer = setInterval(readLog, 1000);
+}
+
+function stopLog() {
+  if (state.logTimer !== null) {
+    clearInterval(state.logTimer);
+    state.logTimer = null;
   }
 }
 
@@ -643,7 +928,6 @@ async function toggleStartStop() {
       const res = await call("stop");
       if (res.ok) {
         state.hasStartedThisSession = false;
-        state.autoOpenedStatus = false;
         await pollStatus();
       }
     } else {
@@ -652,7 +936,6 @@ async function toggleStartStop() {
         const res = await call("start");
         if (res.ok) {
           state.hasStartedThisSession = true;
-          state.autoOpenedStatus = false;
         }
       }
     }
@@ -736,6 +1019,7 @@ async function applyLanguage() {
     [...byId("configSelect").options].map((o) => o.value).filter((v) => v !== "__other__"),
     byId("configFile").value.trim());
   if (state.lastTailscale !== undefined) renderTailscale(state.lastTailscale);
+  renderUpdateNotices();
   renderKeyStatus({ present: state.keyPresent });
   // Texts that JS sets and that a static data-i18n pass would otherwise reset or leave behind.
   byId("revealKeyBtn").textContent = t(state.keyRevealed ? "btn.hide" : "btn.show");
@@ -766,9 +1050,14 @@ async function changeLanguage() {
 
 function wireEvents() {
   byId("toggleBtn").addEventListener("click", toggleStartStop);
-  byId("openStatusBtn").addEventListener("click", () => {
-    call("open_status");
+  byId("tabBtnBasalt").addEventListener("click", () => showTab("Basalt"));
+  byId("tabBtnSettings").addEventListener("click", () => showTab("Settings"));
+  byId("tabBtnLog").addEventListener("click", () => showTab("Log"));
+  byId("logPrevious").addEventListener("change", () => {
+    state.logPrevious = byId("logPrevious").checked;
+    readLog();
   });
+  window.addEventListener("message", handleFrameMessage);
   byId("addEnvBtn").addEventListener("click", () => {
     addEnvRow("", "");
     scheduleChecks();
@@ -802,7 +1091,7 @@ function wireEvents() {
   });
 
   // Any settings field edit: debounce a save + re-check.
-  for (const id of ["configFile", "port", "allowedHosts", "effortEnd", "extraArgs", "closeBehavior", "minimizeToTray", "keyFile", "hostCustom"]) {
+  for (const id of ["configFile", "port", "allowedHosts", "effortEnd", "extraArgs", "afterUpdate", "closeBehavior", "minimizeToTray", "keyFile", "hostCustom"]) {
     byId(id).addEventListener("change", scheduleChecks);
   }
   // The language is saved and applied at once, then everything drawn from data is redrawn.
@@ -812,10 +1101,21 @@ function wireEvents() {
   byId("generateKeyBtn").addEventListener("click", generateKey);
   byId("revealKeyBtn").addEventListener("click", revealKey);
   byId("copyKeyBtn").addEventListener("click", copyKey);
+
+  byId("checkUpdateBtn").addEventListener("click", () => doCheckUpdates(true));
+  byId("updateBtn").addEventListener("click", startUpdate);
+  byId("updateNotesBtn").addEventListener("click", () => {
+    if (state.lastInfo && state.lastInfo.page) call("open_link", { url: state.lastInfo.page });
+  });
+  byId("newsDismissBtn").addEventListener("click", () => {
+    call("dismiss_news");
+    byId("newsBanner").hidden = true;
+  });
 }
 
 async function init() {
   wireEvents();
+  showTab("Settings");
   // The backend resolves "auto" against Windows' display language; ask before drawing anything.
   const lang = await invoke("ui_language").catch(() => null);
   window.I18N.setLang(typeof lang === "string" ? lang : "zh-TW");
@@ -834,6 +1134,17 @@ async function init() {
   await runChecks(false);
   await pollStatus();
   setInterval(pollStatus, 1000);
+  startUpdateChecks();
+  // A page reload during an update: the backend still says "running", so keep polling it.
+  try {
+    const progress = await invoke("update_status");
+    if (progress && progress.state === "running") {
+      setUpdating(true);
+      startUpdatePolling();
+    }
+  } catch (e) {
+    // No status (yet): nothing to continue.
+  }
 }
 
 init();

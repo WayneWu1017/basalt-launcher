@@ -13,3 +13,7 @@ pub mod vram;
 pub mod process;
 pub mod discover;
 pub mod i18n;
+pub mod logtail;
+pub mod net;
+pub mod news;
+pub mod update;

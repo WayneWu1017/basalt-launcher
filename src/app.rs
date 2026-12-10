@@ -33,9 +33,22 @@ pub fn key_init_script(key: &str) -> String {
     format!("try{{sessionStorage.setItem(\"basalt.key\",{})}}catch(e){{}}", encoded)
 }
 
+/// 注入控制視窗所有 frame 的 JavaScript：只跟 `http://tauri.localhost` 這個來源收發訊息，
+/// 內嵌的 Basalt 頁面據此向啟動器要 key（內容見 `ui/frame.js`）。
+pub fn frame_key_script() -> &'static str {
+    include_str!("../ui/frame.js")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_script_only_talks_to_the_launcher_origin() {
+        let script = frame_key_script();
+        assert!(script.contains("http://tauri.localhost"));
+        assert!(!script.contains("\"*\""));
+    }
 
     fn settings(host: &str, port: u16) -> Settings {
         Settings {

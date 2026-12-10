@@ -20,8 +20,8 @@ Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變�
    **最小化時收到系統匣**，以及**關閉視窗時**要停止 Basalt 並結束，還是縮到系統匣繼續執行。
    同時只會有一個啟動器：藏在系統匣時再按一次捷徑，只會把原來的視窗叫出來。
 3. 按「啟動」。啟動前檢查會列出擋住的問題（沒有 key 卻綁非本機位址、埠被占用、綁不上位址、設定檔指到不存在的模型檔…）與警告（VRAM 已被占用、Basalt 沒有 effort_end patch…）。
-4. 就緒後會自動開出 Basalt 的網頁視窗，key 已經帶進去，不必再輸入。
-5. 關閉控制視窗會停止 Basalt 並結束啟動器；若取消勾選「關閉視窗時一併停止 Basalt」，則縮到系統匣繼續跑，從系統匣選單結束。
+4. 就緒後 Basalt 的網頁會出現在第一個分頁（Basalt），key 已經自動帶進去，不必再輸入。第二個分頁是設定，第三個分頁是 Basalt 的 console 輸出（也可以看上一次執行時的 log）。
+5. 新安裝預設是關閉視窗時縮到系統匣，從系統匣選單結束時也會停止 Basalt。「視窗」區塊的設定仍然可以改成關閉視窗時直接結束。既有的設定會保留原本的選擇。
    不管怎麼結束（包括被強制結束），`basalt.exe` 與它的子行程都會一起消失（Windows Job Object）。
 
 這是 0.1 版。在開發用的那台電腦上對真實的 Basalt 測過；另一台電腦、tailnet 連線等項目還沒測，見
@@ -30,6 +30,22 @@ Windows 桌面啟動器：一點就啟動／停止 Basalt，不必記環境變�
 設計與實作計畫在 [`docs/superpowers/`](docs/superpowers/)，開工前做的實驗與實測結果在
 [`docs/spikes.md`](docs/spikes.md)（例如：Basalt 對任何綁定失敗都只說 `port N is in use`；有 api key 時
 Basalt 不做 Host／Origin 檢查）。
+
+## 更新
+
+啟動器會在啟動時、每 24 小時、以及按「檢查更新」按鈕時檢查 GitHub 有沒有更新的 Basalt 版本；有新版時會顯示通知。
+
+一鍵更新會下載 Windows zip、驗證 SHA-256、解壓到舊資料夾旁邊的**新資料夾**，把使用者檔案搬過去（模型檔案用 hard link、`.venv`、設定檔、bin 裡額外的 DLL），如果 requirements.txt 有變就跑 pip install，跑完可選的更新後指令（`{dir}` 是新資料夾的路徑），然後切換過去。**舊資料夾完全不動**，所以可以把資料夾設定改回舊的。如果開了 effort_end 但新資料夾裡沒有 patch，就不會切換。
+
+「更新後指令」在「設定」→「進階」裡（例如重打本機 patch）。更新完的新版要**下次啟動 Basalt** 才會用到。
+
+## 新模型通知
+
+啟動器會檢查作者有沒有在 Hugging Face 上新傳模型 repo，以及你的設定檔用到的 repo 裡有沒有新增或重傳的 `.basalt` 檔案。第一次檢查只記錄現在已有的內容；之後如果有新的，會顯示通知。**不會下載任何東西**。
+
+## 網路連線
+
+啟動器會連到 api.github.com、github.com 和 huggingface.co 來做更新檢查和新模型通知。**不會送出任何個人資料**。
 
 ## 安裝
 
@@ -59,6 +75,8 @@ Basalt 不做 Host／Origin 檢查）。
     node tests/ui_lint.js   # 介面的靜態檢查
     cargo build --release
 
+UI 行為測試（tests/ui_behavior.js）需要 jsdom，但它不是專案相依套件；怎麼跑請看檔案開頭的註解。
+
 不需要 Tauri CLI。執行環境需要 WebView2（Windows 11 已內建）。
 
 ## 授權
@@ -71,6 +89,7 @@ MPL-2.0。**如果你要散布編譯好的 exe**，需要附上相依套件的�
 
 ## 製作過程
 
-純函式模組（設定、key 檔、命令組合、偵測、啟動前檢查、健康檢查、位址函式）與控制視窗的 HTML／CSS／JavaScript 由本機模型
+純函式模組（設定、key 檔、命令組合、偵測、啟動前檢查、健康檢查、位址函式）與主視窗的 HTML／CSS／JavaScript 由本機模型
 `qwen4-35b-a3b-gsq-rco-iq3_s` 經 [llm-bridge](https://github.com/WayneWu1017/llm-bridge) 寫出，
 每一項都由人工審查、重跑測試並用變異測試確認測試不是空轉；行程監管、Tauri 接線與實驗由 Claude 撰寫。實機驗證（真實 Basalt、WebView2 截圖、網路位址）找到並修掉一個狀態視窗留著舊位址的問題，見驗證紀錄。
+單一視窗、log、更新與新模型通知這一輪，大部分由本機模型 `Qwen4-35B-A3B-NVFP4`（跑在 Basalt 上）寫出，Claude 寫任務、審查、補修並做實機驗證。

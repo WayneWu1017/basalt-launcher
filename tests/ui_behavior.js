@@ -1,6 +1,7 @@
 // Behaviour tests for ui/: loads the real page in jsdom with a fake backend, then clicks, types and sends
-// messages. Run: node tests/ui_behavior.js [7|8|9]  (7 = one window and log tab, 8 = also update/news banners,
-// 9 = also the startup model and the model library).
+// messages. Run: node tests/ui_behavior.js [7|8|9|10|11]  (7 = one window and log tab, 8 = also update/news banners,
+// 9 = also the startup model and the model library, 10 = also deleting a model,
+// 11 = also version marks, updating a model and checking versions).
 // Needs jsdom, which is not a project dependency: install it anywhere and point NODE_PATH at its
 // node_modules, for example  npm i --prefix %TEMP%\jsdom jsdom@26  then  set NODE_PATH=%TEMP%\jsdom\node_modules
 const fs = require("fs");
@@ -55,6 +56,8 @@ async function boot(overrides = {}) {
       errors: [],
     },
     downloadStates: [{ state: "idle", file: "", done: 0, total: 0, message: "" }],
+    // What delete_info reports; the tests that need Basalt "running" also set backend.run.
+    deleteInfo: { size: 3 * GB, other_links: ["D:\\basalt\\v0\\models\\qwen.basalt"], running: false },
     ...overrides,
   };
   const handlers = {
@@ -81,6 +84,16 @@ async function boot(overrides = {}) {
     start_download: ({ repo, file }) => { backend.downloadStates = [{ state: "downloading", file, done: 0, total: 5 * GB, message: "" }]; },
     download_status: () => (backend.downloadStates.length > 1 ? backend.downloadStates.shift() : backend.downloadStates[0]),
     cancel_download: () => { backend.downloadStates = [{ state: "cancelled", file: "q8.basalt", done: 1 * GB, total: 5 * GB, message: "" }]; },
+    check_versions: () => { backend.downloadStates = backend.checkResult
+      ? structuredClone(backend.checkResult)
+      : [{ state: "checking", file: "qwen.basalt", done: 0, total: 3 * GB, message: "" }]; },
+    delete_info: () => structuredClone(backend.deleteInfo),
+    delete_model: ({ file }) => {
+      const gone = backend.configModels.filter((m) => m.file === file);
+      backend.configModels = backend.configModels.filter((m) => m.file !== file);
+      const size = gone.reduce((sum, m) => sum + (typeof m.size === "number" ? m.size : 0), 0);
+      return { freed: size > 0 ? size : 3 * GB };
+    },
   };
   w.__TAURI__ = { core: { invoke: async (name, args) => {
     calls.push({ name, args });
@@ -507,6 +520,174 @@ test(9, "a load error from status is shown once", async () => {
   ok($("message").textContent.includes("model load failed") && $("message").classList.contains("error"), "shown as an error");
   await advance(3000);
   ok($("message").textContent.includes("model load failed"), "still there, and not re-shown over other messages");
+});
+
+// ---- stage 10: deleting a model ----
+
+// The first row of #localModels and its delete button.
+const localDeleteBtn = ($, index = 0) => $("localModels").children[index].querySelector("button.deleteBtn");
+const deleteBtnsIn = ($) => [...$("librarySection").querySelectorAll("button.deleteBtn")];
+
+test(10, "deleting asks first; cancel deletes nothing, ok deletes the file and the row goes", async () => {
+  const { $, click, advance, backend, calls, count } = await boot();
+  const btn = localDeleteBtn($);
+  eq(btn.textContent, "Delete", "the button");
+  btn.click();
+  await flush();
+  ok($("confirmDialog").open, "dialog open");
+  ok($("confirmTitle").textContent.includes("qwen.basalt"), "title names the file: " + $("confirmTitle").textContent);
+  ok($("confirmText").textContent.includes("3.0 GB"), "body has the size: " + $("confirmText").textContent);
+  ok($("confirmText").textContent.includes("D:\\basalt\\v0\\models\\qwen.basalt"), "body lists the other link: " + $("confirmText").textContent);
+  eq(calls.filter((c) => c.name === "delete_info")[0].args, { file: "qwen.basalt" }, "delete_info arguments");
+  eq(count("delete_model"), 0, "nothing before the answer");
+  await click("confirmCancel");
+  eq(count("delete_model"), 0, "cancel deletes nothing");
+  eq($("localModels").children.length, 1, "the row stays");
+  btn.click();
+  await flush();
+  await click("confirmOk");
+  eq(count("delete_model"), 1, "deleted");
+  eq(calls.filter((c) => c.name === "delete_model")[0].args, { file: "qwen.basalt" }, "delete_model arguments");
+  await advance(1000);
+  ok($("message").textContent.includes("qwen.basalt"), "says so: " + $("message").textContent);
+  eq(count("config_models"), count("model_library"), "both lists were refreshed");
+  eq($("localModels").querySelectorAll("li").length, 1, "the row is gone");
+  ok($("localModels").textContent.includes("None"), "the empty text is there");
+  eq(backend.configModels.map((m) => m.file), ["llama.basalt"], "the fake config lost the entry");
+});
+
+test(10, "deleting the startup model keeps the saved startup model empty", async () => {
+  const { w, $, click, advance, backend } = await boot({ settings: { ...baseSettings(), startup_model: "qwen" } });
+  eq($("startupModel").value, "qwen", "shown");
+  localDeleteBtn($).click();
+  await flush();
+  await click("confirmOk");
+  await advance(1000);
+  eq($("startupModel").value, "", "the select follows the empty choice");
+  $("port").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  eq(backend.settings.startup_model, "", "the old name is not written back");
+});
+
+test(10, "a present file that is not in the config can be deleted too", async () => {
+  const { $, click, calls, count } = await boot();
+  const row = $("remoteModels").querySelector('details[data-repo="jesdga/Other"]').querySelector(".libraryRow");
+  const add = row.querySelector("button.libraryOwnBtn");
+  const del = row.querySelector("button.deleteBtn");
+  eq(add.textContent, "Add to config", "the add button is still there");
+  eq(del.textContent, "Delete", "and a delete button next to it");
+  del.click();
+  await flush();
+  await click("confirmOk");
+  eq(count("delete_model"), 1, "deleted");
+  eq(calls.filter((c) => c.name === "delete_model")[0].args, { file: "x.basalt" }, "arguments");
+});
+
+test(10, "the delete buttons are disabled while Basalt runs and come back when it stops", async () => {
+  const { $, setRun } = await boot();
+  ok(deleteBtnsIn($).every((b) => !b.disabled), "usable while stopped");
+  ok(deleteBtnsIn($).every((b) => b.title === ""), "no title while stopped");
+  await setRun("Ready");
+  ok(deleteBtnsIn($).length > 0, "there are delete buttons");
+  ok(deleteBtnsIn($).every((b) => b.disabled), "locked while Basalt runs");
+  ok(deleteBtnsIn($).every((b) => b.title !== ""), "the title says why: " + deleteBtnsIn($)[0].title);
+  ok(!$("libraryRefreshBtn").disabled, "refresh stays usable");
+  await setRun("Stopped");
+  ok(deleteBtnsIn($).every((b) => !b.disabled), "usable again");
+});
+
+test(10, "a running Basalt stops the delete before the dialog", async () => {
+  const { $, setRun, advance, backend, count } = await boot();
+  backend.deleteInfo = { ...backend.deleteInfo, running: true };
+  localDeleteBtn($).click();
+  await flush();
+  ok($("message").textContent !== "" && $("message").classList.contains("error"), "an error message: " + $("message").textContent);
+  ok(!$("confirmDialog").open, "no dialog");
+  eq(count("delete_model"), 0, "nothing deleted");
+  await setRun("Ready");
+  await advance(1000);
+  ok(deleteBtnsIn($).every((b) => b.disabled), "the button is disabled anyway");
+});
+
+// ---- stage 11: versions, updating a model, checking versions ----
+
+const localUpdateBtn = ($, index = 0) => $("localModels").children[index].querySelector("button.updateBtn");
+const updateBtnsIn = ($) => [...$("localModels").querySelectorAll("button.updateBtn")];
+// A library that knows the downloaded qwen.basalt, with the given version.
+const bootWithVersion = (version) => boot({ library: {
+  files: [{ repo: "jesdga/Qwen", file: "qwen.basalt", size: 3 * GB, state: "present", part_bytes: 0, in_config: true, version }],
+  free_bytes: 50 * GB,
+  errors: [],
+} });
+
+test(11, "an outdated model shows the mark and the update button, which asks first", async () => {
+  const { $, click, advance, calls, count } = await bootWithVersion("outdated");
+  const row = $("localModels").children[0];
+  ok(row.querySelector("span.libraryNew") && row.querySelector("span.libraryNew").textContent === "New version",
+    "the outdated mark: " + row.textContent);
+  const btn = localUpdateBtn($);
+  ok(btn, "there is an update button");
+  eq(btn.textContent, "Update", "the button");
+  btn.click();
+  await flush();
+  ok($("confirmDialog").open, "dialog open");
+  ok($("confirmTitle").textContent.includes("qwen.basalt"), "title names the file: " + $("confirmTitle").textContent);
+  ok($("confirmText").textContent.includes("3.0 GB"), "body has the size: " + $("confirmText").textContent);
+  eq(count("start_download"), 0, "nothing before the answer");
+  await click("confirmCancel");
+  eq(count("start_download"), 0, "cancel downloads nothing");
+  btn.click();
+  await flush();
+  await click("confirmOk");
+  eq(count("start_download"), 1, "started");
+  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "qwen.basalt" }, "arguments");
+  await advance(500);
+  ok(!$("downloadBox").hidden, "the progress box shows while the new version downloads");
+});
+
+test(11, "a current model shows the current mark and no update button", async () => {
+  const { $ } = await bootWithVersion("current");
+  const row = $("localModels").children[0];
+  ok(row.querySelector("span.libraryVersion") && row.querySelector("span.libraryVersion").textContent === "Current",
+    "the current mark: " + row.textContent);
+  ok(!row.querySelector("button.updateBtn"), "no update button");
+  ok(row.querySelector("button.deleteBtn"), "the delete button is still there");
+});
+
+test(11, "the update buttons are disabled while Basalt is Ready", async () => {
+  const { $, setRun } = await bootWithVersion("outdated");
+  ok(updateBtnsIn($).length === 1, "there is an update button");
+  ok(!updateBtnsIn($)[0].disabled, "usable while stopped");
+  ok(updateBtnsIn($)[0].title === "", "no title while stopped");
+  await setRun("Ready");
+  ok(updateBtnsIn($).every((b) => b.disabled), "locked while Basalt runs");
+  ok(updateBtnsIn($).every((b) => b.title !== ""), "the title says why: " + updateBtnsIn($)[0].title);
+  await setRun("Stopped");
+  ok(updateBtnsIn($).every((b) => !b.disabled), "usable again");
+});
+
+test(11, "checking versions polls the status, refreshes when done and says so", async () => {
+  const { $, click, advance, backend, count } = await boot();
+  const before = count("model_library");
+  await click("libraryCheckBtn");
+  eq(count("check_versions"), 1, "check_versions called");
+  ok(!$("downloadBox").hidden && $("downloadText").textContent.includes("Checking qwen.basalt") && $("downloadText").textContent.includes("0%"),
+    "the checking text with the percent: " + $("downloadText").textContent);
+  ok($("libraryRefreshBtn").disabled && $("libraryCheckBtn").disabled, "both buttons locked while checking");
+  backend.downloadStates = [{ state: "done", file: "qwen.basalt", done: 3 * GB, total: 3 * GB, message: "" }];
+  await advance(500);
+  ok($("downloadBox").hidden, "box hidden when done");
+  eq(count("model_library"), before + 1, "the library was refreshed");
+  ok($("message").textContent === "Version check finished", "the check message: " + $("message").textContent);
+  ok(!$("libraryRefreshBtn").disabled && !$("libraryCheckBtn").disabled, "buttons come back");
+});
+
+test(11, "a check with nothing to hash still says it was a check", async () => {
+  // check_versions finishes before the first poll: no "checking" status is ever seen.
+  const { $, click, advance } = await boot({ checkResult: [{ state: "done", file: "", done: 0, total: 0, message: "" }] });
+  await click("libraryCheckBtn");
+  await advance(500);
+  eq($("message").textContent, "Version check finished", "not the download message");
 });
 
 (async () => {

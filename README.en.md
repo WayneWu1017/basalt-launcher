@@ -62,7 +62,15 @@ The launcher checks for new model repositories by the author on Hugging Face, pl
 
 The lower part of the settings tab lists the author's `.basalt` files on Hugging Face that you have not downloaded. Nothing is fetched until you press Download: it can be cancelled and resumed, the SHA-256 is checked, and an entry is added to `models[]` in the Basalt config (a `*.bak-launcher-*` backup is made first). Basalt picks it up on its next start.
 
-"Downloaded" compares only the file name and size: a re-upload of the same size under the same name is not detected. To fetch it again, rename or delete the old file first.
+### Version check and update
+
+The author can re-upload a new version under the same file name. The launcher remembers the SHA-256 of what it downloads and marks "New version" once the published one differs; for files from elsewhere, "Check versions" hashes them once (roughly ten seconds to a minute per 10 GB) and keeps the result in the launcher's `hashes.json` until the file changes. "Update" downloads and verifies the new version before it replaces the old one, and leaves the config entry as it is.
+
+### Deleting a model
+
+"Delete" removes the file outright, **not to the Recycle Bin**, and removes its entry from the config (after a backup). When the launcher updates Basalt it carries `models` over with hard links, so one model often has several paths: deleting removes all of them (the confirmation lists them), and updating points them all at the new version. Config files in other folders are not edited.
+
+Both deleting and updating need Basalt to be stopped.
 
 ## Network
 

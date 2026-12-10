@@ -16,10 +16,12 @@ use basalt_launcher::checks::{self, Finding};
 use basalt_launcher::download;
 use basalt_launcher::health::{self, ModelStatus};
 use basalt_launcher::i18n::{self, pick, Lang};
+use basalt_launcher::{hashes, links};
 use basalt_launcher::keyfile;
 use basalt_launcher::logtail;
 use basalt_launcher::models;
 use basalt_launcher::net;
+use basalt_launcher::portcheck;
 use basalt_launcher::news::{self, Snapshot};
 use basalt_launcher::patch;
 use basalt_launcher::process::{RunState, Supervisor};
@@ -108,6 +110,27 @@ impl AppState {
     fn key(&self, s: &Settings) -> Option<String> {
         keyfile::read_key(std::path::Path::new(&s.key_file)).ok().flatten()
     }
+}
+
+/// 雜湊記錄檔的位置（[`hashes`] 用）。
+fn hash_cache() -> PathBuf {
+    settings::settings_dir().join("hashes.json")
+}
+
+/// 下載執行緒的 state 是否算「進行中」：下載、驗證、檢查版本都擋更新與刪除。
+fn is_busy(state: &str) -> bool {
+    state == "downloading" || state == "verifying" || state == "checking"
+}
+
+/// Basalt 是否在跑：本啟動器的 supervisor 是 Starting／Ready，或設定的 host:port 被
+/// `basalt.exe`（大小寫不拘）占用（外部啟動的）。
+fn basalt_active(st: &AppState, s: &Settings) -> bool {
+    match st.supervisor.state() {
+        RunState::Starting | RunState::Ready => return true,
+        _ => {}
+    }
+    portcheck::find_owner(&s.host, s.port)
+        .is_some_and(|owner| owner.name.eq_ignore_ascii_case("basalt.exe"))
 }
 
 /// The language the settings ask for, with `auto` resolved against Windows' display language.
@@ -558,7 +581,7 @@ pub async fn start_update(state: State<'_, AppState>) -> Result<(), String> {
     // 檢查與標記 running 在同一個 lock 裡完成，任何網路工作之前。下載在跑時不更新。
     {
         let download = state.download_progress.lock().unwrap();
-        if download.state == "downloading" || download.state == "verifying" {
+        if is_busy(&download.state) {
             return Err(pick("下載進行中，無法更新", "A download is running; cannot update"));
         }
         let mut guard = state.update_progress.lock().unwrap();
@@ -740,6 +763,7 @@ pub struct LibraryFile {
     state: models::LocalState,
     part_bytes: u64,
     in_config: bool,
+    version: models::Version,
 }
 
 #[tauri::command]
@@ -763,6 +787,14 @@ pub async fn model_library(state: State<'_, AppState>) -> Result<Library, String
             .into_iter()
             .map(|f| {
                 let (state, part_bytes) = models::local_state(&models_dir, &f.file, f.size);
+                // 版本：本機檔在且大小相同 → 看雜湊記錄；大小不同 → 有新版；其他 → 查不出來。
+                let version = match state {
+                    models::LocalState::Present => {
+                        models::version_of(hashes::cached(&hash_cache(), &models_dir.join(&f.file)).as_deref(), &f.sha256)
+                    }
+                    models::LocalState::Different => models::Version::Outdated,
+                    _ => models::Version::Unknown,
+                };
                 LibraryFile {
                     in_config: in_config.contains(&f.file),
                     repo: f.repo,
@@ -770,6 +802,7 @@ pub async fn model_library(state: State<'_, AppState>) -> Result<Library, String
                     size: f.size,
                     state,
                     part_bytes,
+                    version,
                 }
             })
             .collect::<Vec<_>>();
@@ -817,6 +850,7 @@ fn valid_repo(repo: &str) -> bool {
 #[tauri::command]
 pub async fn start_download(state: State<'_, AppState>, repo: String, file: String) -> Result<(), String> {
     let st = state.inner().clone();
+    let st_for_blocking = st.clone();
     let s = blocking(move || st.load_settings()).await?;
     if s.basalt_dir.trim().is_empty() {
         return Err(pick("尚未設定 Basalt 資料夾", "The Basalt folder is not set yet"));
@@ -824,7 +858,7 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
     // 下載或更新其一在跑就不開始；檢查與標記在同一個 lock 裡完成。
     {
         let mut guard = state.download_progress.lock().unwrap();
-        if guard.state == "downloading" || guard.state == "verifying" {
+        if is_busy(&guard.state) {
             return Err(pick("已有下載進行中", "A download is already running"));
         }
         if state.update_progress.lock().unwrap().as_ref().is_some_and(|p| p.state == "running") {
@@ -850,11 +884,28 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
             .find(|f| f.file == file_for_blocking)
             .ok_or_else(|| pick("模型庫裡找不到這個檔案", "The file is not in the model library"))?
             .clone();
+        let dest = models_dir.join(&file_for_blocking);
         let (state, part) = models::local_state(&models_dir, &file_for_blocking, remote.size);
-        if state != models::LocalState::Present {
+        // 更新：目標檔已存在，且（大小不同，或記錄的雜湊與遠端不同，大小寫不拘）。
+        let replace = dest.exists()
+            && (state == models::LocalState::Different
+                || (state == models::LocalState::Present
+                    && hashes::cached(&hash_cache(), &dest)
+                        .is_some_and(|sha| !sha.eq_ignore_ascii_case(&remote.sha256))));
+        if replace && basalt_active(&st_for_blocking, &s) {
+            return Err(pick("請先停止 Basalt 再更新模型", "Stop Basalt before updating a model"));
+        }
+        let need_download = state != models::LocalState::Present || replace;
+        if need_download {
             std::fs::create_dir_all(&models_dir)
                 .map_err(|e| format!("{}{e}", pick("無法建立 models 資料夾：", "Cannot create the models folder: ")))?;
-            // free_bytes 回報 None（算不出來）就跳過空間檢查。
+            // Different／Present 的目標只算 .part 檔的大小；free_bytes 回報 None（算不出來）就跳過空間檢查。
+            let part = if state == models::LocalState::Different || state == models::LocalState::Present {
+                let part = download::part_path(&dest);
+                std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+            } else {
+                part
+            };
             if let Some(free) = download::free_bytes(Path::new(&s.basalt_dir)) {
                 let need = remote.size.saturating_sub(part) + (1_u64 << 30);
                 if free < need {
@@ -866,12 +917,12 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
                 }
             }
         }
-        // 執行緒只要知道要不要下載，以及同 repo 的所有檔案名稱。
+        // 執行緒只要知道要不要下載（以及是不是更新），以及同 repo 的所有檔案名稱。
         let same_repo: Vec<String> = tree.into_iter().map(|f| f.file).collect();
-        Ok((config_path, models_dir, remote, same_repo, state != models::LocalState::Present))
+        Ok((config_path, models_dir, remote, same_repo, need_download, replace))
     })
     .await;
-    let (config_path, models_dir, remote, same_repo, need_download) = match result {
+    let (config_path, models_dir, remote, same_repo, need_download, replace) = match result {
         Ok(value) => value,
         Err(e) => {
             // 執行緒還沒開始：把進度清回 idle。
@@ -886,6 +937,9 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
         // 下載、重讀設定、寫進設定檔全部收在同一個 Result：任何一步失敗都不留 `?`，
         // 最後一律把 state 寫成 done / cancelled / failed。
         let result: Result<(), String> = (|| {
+            // 下載前先記下同一個檔案的其他連結，下載成功後再讓它們改指新檔。
+            let dest = models_dir.join(&file);
+            let others = if replace { links::other_links(&dest)? } else { Vec::new() };
             if need_download {
                 let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
                 let fetcher = net::ranged_fetcher(&url);
@@ -914,6 +968,10 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
                     download::DownloadError::Cancelled => String::new(),
                     download::DownloadError::Failed(msg) => msg,
                 })?;
+                // 下載成功：把其他連結換成指向新檔（舊資料才會清掉），再記下雜湊。記錄寫不進去只是
+                // 之後要多按一次「檢查版本」，不能讓整個更新算失敗。
+                links::relink(&others, &dest)?;
+                let _ = hashes::record(&hash_cache(), &dest, &remote.sha256);
             }
             // 下載完成（或本來就在）：重新讀設定檔，把這個檔加進去。
             let text = std::fs::read_to_string(&config_path).unwrap_or_default();
@@ -954,4 +1012,199 @@ pub async fn download_status(state: State<'_, AppState>) -> Result<DownloadProgr
 pub async fn cancel_download(state: State<'_, AppState>) -> Result<(), String> {
     state.download_cancel.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+/// 檢查版本：models 資料夾裡檔名過 [`models::is_safe_model_file`]、又沒有雜湊記錄的檔案，
+/// 開執行緒逐一算 [`download::file_sha256`] 並 [`hashes::record`]。進度沿用 `DownloadProgress`，
+/// `state` 是 `"checking"`（file／done／total 是目前那個檔），結束寫成 `done`／`cancelled`／`failed`。
+/// 檢查與標記 checking 在任何工作之前的同一個 lock 裡完成；`basalt_dir` 沒設就清回 idle 並回 `Err`。
+#[tauri::command]
+pub async fn check_versions(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    // 下載或更新其一在跑就不開始；檢查與標記在同一個 lock 裡完成。
+    {
+        let mut guard = state.download_progress.lock().unwrap();
+        if is_busy(&guard.state) {
+            return Err(pick("已有下載或檢查進行中", "A download or check is already running"));
+        }
+        if state.update_progress.lock().unwrap().as_ref().is_some_and(|p| p.state == "running") {
+            return Err(pick("更新進行中，無法檢查版本", "An update is running; cannot check versions"));
+        }
+        *guard = DownloadProgress { state: "checking".to_string(), ..DownloadProgress::idle() };
+        state.download_cancel.store(false, Ordering::SeqCst);
+    }
+    // 已經標成 checking：之後任何一步失敗都要清回 idle。
+    let s = match blocking(move || st.load_settings()).await {
+        Ok(s) if !s.basalt_dir.trim().is_empty() => s,
+        other => {
+            *state.download_progress.lock().unwrap() = DownloadProgress::idle();
+            return Err(other.err().unwrap_or_else(|| pick("尚未設定 Basalt 資料夾", "The Basalt folder is not set yet")));
+        }
+    };
+    let (_config_path, models_dir) = AppState::paths(&s);
+    let progress = state.download_progress.clone();
+    let cancel = state.download_cancel.clone();
+    std::thread::spawn(move || {
+        // 任何一步失敗都不留 `?`，最後一律把 state 寫成 done / cancelled / failed。
+        let result: Result<(), String> = (|| {
+            let entries = std::fs::read_dir(&models_dir)
+                .map_err(|e| format!("{}{e}", pick("無法讀取 models 資料夾：", "Cannot read the models folder: ")))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("{}{e}", pick("無法讀取 models 資料夾：", "Cannot read the models folder: ")))?;
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !models::is_safe_model_file(&name) {
+                    continue;
+                }
+                // 已有記錄（大小與 mtime 相同）就跳過。
+                if hashes::cached(&hash_cache(), &path).is_some() {
+                    continue;
+                }
+                {
+                    let mut p = progress.lock().unwrap();
+                    p.file = name.clone();
+                    p.total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    p.done = 0;
+                }
+                let sha = download::file_sha256(
+                    &path,
+                    &|done| {
+                        let mut p = progress.lock().unwrap();
+                        p.done = done;
+                    },
+                    &|| cancel.load(Ordering::SeqCst),
+                )
+                .map_err(|e| match e {
+                    download::DownloadError::Cancelled => String::new(),
+                    download::DownloadError::Failed(msg) => msg,
+                })?;
+                hashes::record(&hash_cache(), &path, &sha)?;
+            }
+            Ok(())
+        })();
+        let mut p = progress.lock().unwrap();
+        match result {
+            Ok(()) => {
+                p.file = String::new();
+                p.state = "done".to_string();
+            }
+            Err(msg) if msg.is_empty() => p.state = "cancelled".to_string(),
+            Err(msg) => {
+                p.state = "failed".to_string();
+                p.message = msg;
+            }
+        }
+    });
+    Ok(())
+}
+
+// ---- 刪除模型 ----
+
+/// 設定檔 models[] 裡檔名等於 `file` 的 entry 的 path；沒有就 `models_dir/file`。
+fn model_path(config_path: &Path, models_dir: &Path, file: &str) -> PathBuf {
+    let text = std::fs::read_to_string(config_path).unwrap_or_default();
+    let config_dir = config_path.parent().unwrap_or(Path::new(""));
+    models::config_models(&text, config_dir)
+        .into_iter()
+        .find(|m| m.file == file)
+        .map(|m| m.path)
+        .unwrap_or_else(|| models_dir.join(file))
+}
+
+/// 刪除前的資訊：檔案大小（不存在為 0）、同一個檔案的其他連結（完整路徑）、Basalt 是否在跑。
+#[derive(Serialize)]
+pub struct DeleteInfo {
+    size: u64,
+    other_links: Vec<String>,
+    running: bool,
+}
+
+#[tauri::command]
+pub async fn delete_info(state: State<'_, AppState>, file: String) -> Result<DeleteInfo, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if !models::is_safe_model_file(&file) {
+            return Err(pick("不支援的檔案名稱", "Unsupported file name"));
+        }
+        let s = st.load_settings()?;
+        let (config_path, models_dir) = AppState::paths(&s);
+        let path = model_path(&config_path, &models_dir, &file);
+        // 檔案不在：大小 0、沒有連結，仍然回報 Basalt 是否在跑。
+        let (size, other_links) = if path.exists() {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let other_links = links::other_links(&path)?
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            (size, other_links)
+        } else {
+            (0, Vec::new())
+        };
+        Ok(DeleteInfo { size, other_links, running: basalt_active(&st, &s) })
+    })
+    .await
+}
+
+/// 刪除後空出的空間。
+#[derive(Serialize)]
+pub struct Deleted {
+    freed: u64,
+}
+
+/// 刪除一個模型檔：檔名要過 [`models::is_safe_model_file`]；下載／檢查／更新進行中就拒絕；
+/// Basalt 在跑就拒絕（要先停 Basalt）。檔案在就刪除它與所有硬連結、順手刪 `<path>.part`；
+/// 再把設定檔裡該檔名的 entry 移除；`startup_model` 是被移除的 alias 就改回 "" 存檔。
+/// 整個過程持有 `download_progress` 與 `update_progress` 的 lock（順序同 `start_update`）。
+#[tauri::command]
+pub async fn delete_model(state: State<'_, AppState>, file: String) -> Result<Deleted, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if !models::is_safe_model_file(&file) {
+            return Err(pick("不支援的檔案名稱", "Unsupported file name"));
+        }
+        // 兩個 lock 一路拿到做完，刪除途中不會有下載或更新插進來。
+        let download = st.download_progress.lock().unwrap();
+        if is_busy(&download.state) {
+            return Err(pick("下載或檢查進行中，無法刪除", "A download or check is running; cannot delete"));
+        }
+        let update = st.update_progress.lock().unwrap();
+        if update.as_ref().is_some_and(|p| p.state == "running") {
+            return Err(pick("更新進行中，無法刪除模型", "An update is running; cannot delete a model"));
+        }
+        let s = st.load_settings()?;
+        if basalt_active(&st, &s) {
+            return Err(pick("請先停止 Basalt", "Stop Basalt first"));
+        }
+        let (config_path, models_dir) = AppState::paths(&s);
+        let path = model_path(&config_path, &models_dir, &file);
+        // 檔案在：先記大小，再刪它與所有硬連結。
+        let freed = if path.exists() {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            links::remove_file_and_links(&path)?;
+            size
+        } else {
+            0
+        };
+        // 沒下載完的部分檔一起清掉。
+        let part = download::part_path(&path);
+        if part.exists() {
+            std::fs::remove_file(&part)
+                .map_err(|e| format!("{}{}: {e}", pick("無法刪除 ", "Failed to delete "), part.display()))?;
+        }
+        // 設定檔：移除所有檔名等於 file 的 entry；startup_model 是被移除的 alias 就改回 ""。
+        let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        if let Some((new_text, removed)) = models::remove_from_config(&text, &file)? {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            models::save_config(&config_path, &new_text, stamp)?;
+            if removed.contains(&s.startup_model) {
+                let mut updated = st.load_settings()?;
+                updated.startup_model = String::new();
+                settings::save(&st.settings_path, &updated)?;
+            }
+        }
+        drop(update);
+        drop(download);
+        Ok(Deleted { freed })
+    })
+    .await
 }

@@ -59,6 +59,9 @@ fn main() {
             ipc::start_download,
             ipc::download_status,
             ipc::cancel_download,
+            ipc::check_versions,
+            ipc::delete_info,
+            ipc::delete_model,
         ])
         .setup(|app| {
             // The language and the minimise switch come from the saved settings, before anything is drawn.

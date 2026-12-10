@@ -54,9 +54,19 @@ The after-update command (for example to re-apply a local patch) is in Settings 
 
 The launcher checks for new model repositories by the author on Hugging Face, plus new or re-uploaded .basalt files in the repositories your config file uses. The first check only records what exists. A notice only, nothing is downloaded.
 
+## Model loaded on startup
+
+"Load on startup" on the settings tab follows the config (its first model) by default. For another model the launcher starts Basalt with `--lazy` and asks it to load that one once ready; "load nothing" is also an option. The order in the config file is not changed.
+
+## Model library
+
+The lower part of the settings tab lists the author's `.basalt` files on Hugging Face that you have not downloaded. Nothing is fetched until you press Download: it can be cancelled and resumed, the SHA-256 is checked, and an entry is added to `models[]` in the Basalt config (a `*.bak-launcher-*` backup is made first). Basalt picks it up on its next start.
+
+"Downloaded" compares only the file name and size: a re-upload of the same size under the same name is not detected. To fetch it again, rename or delete the old file first.
+
 ## Network
 
-The launcher contacts api.github.com, github.com and huggingface.co for the checks and updates; it sends no personal data.
+The launcher contacts api.github.com, github.com and huggingface.co (including the CDN a download is redirected to) for the checks, updates and model downloads; it sends no personal data.
 
 ## Security
 

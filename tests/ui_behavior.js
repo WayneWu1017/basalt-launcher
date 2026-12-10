@@ -1,5 +1,6 @@
 // Behaviour tests for ui/: loads the real page in jsdom with a fake backend, then clicks, types and sends
-// messages. Run: node tests/ui_behavior.js [7|8]  (7 = one window and log tab, 8 = also update/news banners).
+// messages. Run: node tests/ui_behavior.js [7|8|9]  (7 = one window and log tab, 8 = also update/news banners,
+// 9 = also the startup model and the model library).
 // Needs jsdom, which is not a project dependency: install it anywhere and point NODE_PATH at its
 // node_modules, for example  npm i --prefix %TEMP%\jsdom jsdom@26  then  set NODE_PATH=%TEMP%\jsdom\node_modules
 const fs = require("fs");
@@ -17,8 +18,10 @@ const baseSettings = () => ({
   basalt_dir: "D:\\basalt\\old", config_file: "basalt_config.json", host: "127.0.0.1", port: 18080,
   allowed_hosts: [], env: [], effort_end: false, extra_args: "", close_stops_basalt: false,
   minimize_to_tray: false, language: "en", key_file: "k.txt", after_update: "python patch.py {dir}",
+  startup_model: "",
 });
 const noNews = () => ({ new_repos: [], files: [] });
+const GB = 1024 * 1024 * 1024;
 
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
 
@@ -34,6 +37,24 @@ async function boot(overrides = {}) {
     log: { false: "line one\nline two", true: "old line" },
     info: { current: "v0.7.1", latest: "v0.7.1", newer: false, page: "https://github.com/jesdga95/basalt/releases", news: noNews(), errors: [] },
     progress: [{ state: "idle", step: "", percent: null, message: "" }],
+    loadError: null,
+    configModels: [
+      { alias: "qwen", file: "qwen.basalt", size: 3 * GB },
+      { alias: "llama", file: "llama.basalt", size: null },
+    ],
+    library: {
+      files: [
+        { repo: "jesdga/Qwen", file: "q8.basalt", size: 5 * GB, state: "absent", part_bytes: 0, in_config: false },
+        { repo: "jesdga/Qwen", file: "q4.basalt", size: 2 * GB, state: "partial", part_bytes: 1 * GB, in_config: false },
+        // The only file of Zed in the config is already downloaded: Zed still counts as in use.
+        { repo: "jesdga/Zed", file: "have.basalt", size: 1 * GB, state: "present", part_bytes: 0, in_config: true },
+        { repo: "jesdga/Zed", file: "z.basalt", size: 1 * GB, state: "absent", part_bytes: 0, in_config: false },
+        { repo: "jesdga/Other", file: "x.basalt", size: 1 * GB, state: "present", part_bytes: 0, in_config: false },
+      ],
+      free_bytes: 50 * GB,
+      errors: [],
+    },
+    downloadStates: [{ state: "idle", file: "", done: 0, total: 0, message: "" }],
     ...overrides,
   };
   const handlers = {
@@ -46,7 +67,7 @@ async function boot(overrides = {}) {
     detect_tailscale: () => "NotInstalled",
     detect_basalt: () => [],
     list_configs: () => ["basalt_config.json"],
-    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, patch_present: null, view_url: VIEW }),
+    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
     start: () => { backend.run = "Starting"; },
     stop: () => { backend.run = "Stopped"; },
     read_log: ({ previous }) => backend.log[previous],
@@ -55,6 +76,11 @@ async function boot(overrides = {}) {
     update_status: () => (backend.progress.length > 1 ? backend.progress.shift() : backend.progress[0]),
     dismiss_news: () => {},
     open_link: () => {},
+    config_models: () => structuredClone(backend.configModels),
+    model_library: () => structuredClone(backend.library),
+    start_download: ({ repo, file }) => { backend.downloadStates = [{ state: "downloading", file, done: 0, total: 5 * GB, message: "" }]; },
+    download_status: () => (backend.downloadStates.length > 1 ? backend.downloadStates.shift() : backend.downloadStates[0]),
+    cancel_download: () => { backend.downloadStates = [{ state: "cancelled", file: "q8.basalt", done: 1 * GB, total: 5 * GB, message: "" }]; },
   };
   w.__TAURI__ = { core: { invoke: async (name, args) => {
     calls.push({ name, args });
@@ -83,7 +109,21 @@ async function boot(overrides = {}) {
     now = end;
     await flush();
   };
-  w.confirm = () => true;
+  // jsdom has no modal dialogs: just enough of showModal/close for the confirm box.
+  Object.assign(w.HTMLDialogElement.prototype, {
+    showModal() { this.open = true; },
+    close(value) {
+      if (!this.open) return;
+      if (value !== undefined) this.returnValue = value;
+      this.open = false;
+      this.dispatchEvent(new w.Event("close"));
+    },
+  });
+  w.document.addEventListener("click", (e) => {
+    const button = e.target.closest("dialog button");
+    if (button) { e.preventDefault(); button.closest("dialog").close(button.value); }
+  });
+  w.confirm = () => { throw new Error("window.confirm must not be used"); };
 
   w.eval(read("i18n.js"));
   w.eval(read("app.js"));
@@ -228,6 +268,7 @@ test(8, "after an update a language change does not bring the old banner back", 
   const { w, $, click, advance, backend } = await boot({ info: newer() });
   backend.progress = [{ state: "done", step: "", percent: null, message: "D:\\basalt\\new" }];
   await click("updateBtn");
+  await click("confirmOk");
   await advance(1000);
   $("languageSelect").dispatchEvent(new w.Event("change"));
   await advance(1000);
@@ -276,6 +317,7 @@ test(8, "one click update: locks the form, shows progress, then takes the new fo
     { state: "done", step: "", percent: null, message: "D:\\basalt\\new" },
   ];
   await click("updateBtn");
+  await click("confirmOk");
   eq(count("start_update"), 1, "started");
   await advance(500);
   ok($("updateText").textContent.includes("40"), "percent shown: " + $("updateText").textContent);
@@ -293,6 +335,7 @@ test(8, "after an update the form holds the new folder, so autosave cannot undo 
   backend.progress = [{ state: "done", step: "", percent: null, message: "D:\\basalt\\new" }];
   backend.settings.basalt_dir = "D:\\basalt\\new";
   await click("updateBtn");
+  await click("confirmOk");
   await advance(1000);
   eq($("basaltDir").value, "D:\\basalt\\new", "form refilled");
   $("port").dispatchEvent(new w.Event("change"));
@@ -304,6 +347,7 @@ test(8, "the status poll does not unlock the form during an update", async () =>
   const { $, click, advance, backend } = await boot({ info: newer() });
   backend.progress = [{ state: "running", step: "extract", percent: null, message: "" }];
   await click("updateBtn");
+  await click("confirmOk");
   await advance(3000);
   ok($("basaltDir").disabled, "still locked after several status polls");
 });
@@ -312,11 +356,157 @@ test(8, "a failed update shows why and can be retried", async () => {
   const { $, click, advance, backend, count } = await boot({ info: newer() });
   backend.progress = [{ state: "failed", step: "", percent: null, message: "hash mismatch" }];
   await click("updateBtn");
+  await click("confirmOk");
   await advance(1000);
   ok($("message").textContent.includes("hash mismatch") && $("message").classList.contains("error"), "error shown");
   ok(shown($("updateBanner")) && !$("updateBtn").disabled, "can retry");
   await click("updateBtn");
+  await click("confirmOk");
   eq(count("start_update"), 2, "retried");
+});
+
+test(8, "the update asks in our own dialog and starts only on ok", async () => {
+  const { $, click, count } = await boot({ info: newer() });
+  await click("updateBtn");
+  ok($("confirmDialog").open, "dialog open");
+  ok($("confirmTitle").textContent.includes("v0.7.2"), "title names the version: " + $("confirmTitle").textContent);
+  eq(count("start_update"), 0, "nothing before the answer");
+  await click("confirmCancel");
+  ok(!$("confirmDialog").open, "closed");
+  eq(count("start_update"), 0, "cancel");
+  await click("updateBtn");
+  await click("confirmOk");
+  eq(count("start_update"), 1, "ok");
+});
+
+test(8, "closing the dialog with Esc after an earlier ok does not update", async () => {
+  const { $, click, advance, backend, count } = await boot({ info: newer() });
+  backend.progress = [{ state: "failed", step: "", percent: null, message: "x" }];
+  await click("updateBtn");
+  await click("confirmOk");
+  await advance(1000);
+  await click("updateBtn");
+  $("confirmDialog").close(); // what Esc does: no new return value
+  await flush();
+  eq(count("start_update"), 1, "only the first one");
+});
+
+// ---- stage 9: the startup model and the model library ----
+
+const libraryButtonsIn = ($, repo) => [...$("remoteModels").querySelector(`details[data-repo="${repo}"]`).querySelectorAll("button")];
+
+test(9, "the startup model list comes from the config and is saved", async () => {
+  const { w, $, advance, backend } = await boot();
+  const values = [...$("startupModel").options].map((o) => o.value);
+  eq(values, ["", "qwen", "llama", "(none)"], "options");
+  ok($("startupModel").options[0].textContent.includes("qwen"), "the follow option names the first alias");
+  $("startupModel").value = "llama";
+  $("startupModel").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  eq(backend.settings.startup_model, "llama", "saved");
+  // A saved value that is not in the list still shows up.
+  const second = await boot({ settings: { ...baseSettings(), startup_model: "ghost" } });
+  const ghost = [...second.$("startupModel").options].find((o) => o.value === "ghost");
+  ok(ghost && ghost.textContent.includes("(not in the config)"), "a saved value outside the list: " + (ghost && ghost.textContent));
+});
+
+test(9, "the library lists what is not downloaded, grouped, with sizes", async () => {
+  const { $ } = await boot();
+  const repos = [...$("remoteModels").querySelectorAll("details")];
+  eq(repos.map((d) => d.dataset.repo), ["jesdga/Zed", "jesdga/Qwen", "jesdga/Other"], "grouped by repo, the one in the config first");
+  ok(repos[0].open && !repos[1].open && !repos[2].open, "only the repo with something in the config is open");
+  const text = $("remoteModels").textContent;
+  ok(text.includes("Zed") && text.includes("1 file"), "summary names the repo and the count: " + text);
+  ok(text.includes("q8") && text.includes("5.0 GB") && text.includes("Resume"), "file name without .basalt, size, resume button: " + text);
+  ok(!text.includes("x.basalt") || !text.includes("Download"), "a present file not in the config shows, a full one in it does not");
+  const local = [...$("localModels").children];
+  eq(local.length, 1, "only models with a size are listed as downloaded");
+  ok(local[0].textContent.includes("qwen") && local[0].textContent.includes("3.0 GB"), "alias and size: " + local[0].textContent);
+  ok($("libraryNote").textContent.includes("50.0 GB"), "free space: " + $("libraryNote").textContent);
+  ok($("downloadBox").hidden, "no download box at rest");
+});
+
+test(9, "a download asks first, shows progress and refreshes when done", async () => {
+  const { $, click, advance, backend, calls, count } = await boot();
+  const buttons = libraryButtonsIn($, "jesdga/Qwen");
+  buttons[0].click();
+  await flush();
+  ok($("confirmDialog").open, "dialog open");
+  ok($("confirmTitle").textContent.includes("q8.basalt"), "title names the file: " + $("confirmTitle").textContent);
+  ok($("confirmText").textContent.includes("5.0 GB") && $("confirmText").textContent.includes("50.0 GB") && $("confirmText").textContent.includes("basalt_config.json"),
+    "body has size, free space and the config: " + $("confirmText").textContent);
+  eq(count("start_download"), 0, "nothing before the answer");
+  await click("confirmCancel");
+  eq(count("start_download"), 0, "cancel");
+  buttons[0].click();
+  await flush();
+  await click("confirmOk");
+  eq(count("start_download"), 1, "started");
+  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "q8.basalt" }, "arguments");
+  const before = count("model_library");
+  backend.downloadStates = [{ state: "done", file: "q8.basalt", done: 5 * GB, total: 5 * GB, message: "" }];
+  await advance(500);
+  ok($("downloadBox").hidden, "box hidden when done");
+  eq(count("model_library"), before + 1, "list refreshed");
+  ok($("message").textContent.includes("q8.basalt"), "says so: " + $("message").textContent);
+});
+
+test(9, "cancel is sent and buttons come back", async () => {
+  const { $, click, advance, backend, count } = await boot();
+  const buttons = libraryButtonsIn($, "jesdga/Qwen");
+  buttons[0].click();
+  await flush();
+  await click("confirmOk");
+  backend.downloadStates = [{ state: "downloading", file: "q8.basalt", done: 2.5 * GB, total: 5 * GB, message: "" }];
+  await advance(500);
+  ok(!$("downloadBox").hidden && $("downloadText").textContent.includes("50%"), "progress shown: " + $("downloadText").textContent);
+  ok(libraryButtonsIn($, "jesdga/Qwen").every((b) => b.disabled), "locked while downloading");
+  $("downloadCancelBtn").click();
+  await flush();
+  eq(count("cancel_download"), 1, "cancel sent");
+  await advance(500);
+  ok($("downloadBox").hidden, "box hidden after cancel");
+  ok(libraryButtonsIn($, "jesdga/Qwen").every((b) => !b.disabled), "buttons come back");
+});
+
+test(9, "adding a local file needs no confirmation", async () => {
+  const { $, click, count } = await boot();
+  const add = libraryButtonsIn($, "jesdga/Other")[0];
+  eq(add.textContent, "Add to config", "the button");
+  add.click();
+  await flush();
+  ok(!$("confirmDialog").open, "no confirmation");
+  eq(count("start_download"), 1, "started right away");
+});
+
+test(9, "the library stays usable while Basalt runs", async () => {
+  const { $, setRun, click } = await boot();
+  await setRun("Ready");
+  ok(!shown($("librarySection")), "only on the settings tab");
+  await click("tabBtnSettings");
+  ok(shown($("librarySection")), "the section is there");
+  ok(!$("libraryRefreshBtn").disabled, "refresh stays usable");
+  ok(libraryButtonsIn($, "jesdga/Qwen").every((b) => !b.disabled), "library buttons stay usable");
+  ok($("basaltDir").disabled, "the settings form is locked");
+});
+
+test(9, "a saved startup model survives opening the page and saving something else", async () => {
+  const { w, $, advance, backend } = await boot({ settings: { ...baseSettings(), startup_model: "llama" } });
+  eq($("startupModel").value, "llama", "shown");
+  $("port").value = "18081";
+  $("port").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  eq(backend.settings.startup_model, "llama", "still saved");
+});
+
+test(9, "a load error from status is shown once", async () => {
+  const { $, advance, backend } = await boot();
+  ok(!$("message").textContent.includes("load"), "nothing at start");
+  backend.loadError = "model load failed";
+  await advance(1000);
+  ok($("message").textContent.includes("model load failed") && $("message").classList.contains("error"), "shown as an error");
+  await advance(3000);
+  ok($("message").textContent.includes("model load failed"), "still there, and not re-shown over other messages");
 });
 
 (async () => {

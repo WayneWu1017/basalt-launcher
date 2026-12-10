@@ -54,6 +54,11 @@ fn main() {
             ipc::detect_basalt,
             ipc::pick_folder,
             ipc::list_configs,
+            ipc::config_models,
+            ipc::model_library,
+            ipc::start_download,
+            ipc::download_status,
+            ipc::cancel_download,
         ])
         .setup(|app| {
             // The language and the minimise switch come from the saved settings, before anything is drawn.

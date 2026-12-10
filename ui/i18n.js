@@ -18,6 +18,7 @@ window.I18N = (function () {
 
       // update / news banners
       "btn.update": "更新",
+      "btn.cancel": "取消",
       "btn.releaseNotes": "更新說明",
       "update.available": "有新版 {latest}（目前 {current}）",
       "update.running": "更新中…{step}{percent}",
@@ -36,7 +37,8 @@ window.I18N = (function () {
       "btn.look": "看看",
       "btn.dismiss": "知道了",
       "msg.upToDate": "已是最新版（{current}）",
-      "confirm.update": "確定要更新到 {latest} 嗎？",
+      "confirm.update": "更新到 {latest}？",
+      "confirm.updateText": "新版會放在新的資料夾，模型檔用硬連結帶過去，舊資料夾保留不動。更新完下次啟動 Basalt 才會用新版。",
 
       // tabs
       "tab.basalt": "Basalt",
@@ -95,6 +97,11 @@ window.I18N = (function () {
       "row.configFile": "設定檔",
       "config.otherOption": "其他檔案…",
       "hint.configFile": "Basalt 資料夾裡的設定檔；只列出內容是 Basalt 設定的 .json",
+      "row.startupModel": "啟動時載入",
+      "hint.startupModel": "預設載入設定檔的第一個模型。選別的會在 Basalt 就緒後載入；「先不載入」則等第一個請求。",
+      "startup.follow": "照設定檔（第一個：{alias}）",
+      "startup.none": "先不載入（有請求才載）",
+      "startup.missing": "{alias}（設定檔裡沒有）",
 
       // connection
       "row.host": "誰可以連線",
@@ -169,7 +176,32 @@ window.I18N = (function () {
       "msg.autoFound": "已自動找到",
       "msg.confirmed": "已確認",
       "msg.settingsDisabledTitle": "停止後才能修改設定",
+      "confirm.generateKeyTitle": "產生新的 key？",
       "confirm.generateKey": "這會取代現有的 key，確定嗎？",
+
+      // model library
+      "section.library": "模型庫",
+      "btn.refresh": "重新整理",
+      "btn.cancelDownload": "取消下載",
+      "library.downloaded": "已下載",
+      "library.notDownloaded": "還沒下載",
+      "library.empty": "沒有",
+      "library.new": "新",
+      "library.filesCount": "{n} 個檔案",
+      "library.free": "磁碟剩餘 {free} GB",
+      "library.errors": "清單不完整：{errors}",
+      "btn.download": "下載",
+      "btn.downloadResume": "續傳",
+      "btn.downloadAgain": "重新下載",
+      "btn.addToConfig": "加入設定檔",
+      "confirm.downloadTitle": "下載 {file}？",
+      "confirm.downloadText": "大小 {size} GB，磁碟剩餘 {free} GB。下載完會寫進 {config}，改之前先備份。",
+      "confirm.downloadTextNoSpace": "大小 {size} GB。下載完會寫進 {config}，改之前先備份。",
+      "dl.downloading": "正在下載 {file}：{percent}%（{done}／{total} GB）",
+      "dl.verifying": "驗證中 {file}：{percent}%（{done}／{total} GB）",
+      "msg.downloadDone": "{file} 下載完成，已加入設定檔",
+      "msg.downloadFailed": "下載失敗：{message}",
+      "msg.downloadCancelled": "已取消下載",
     },
     en: {
       // window / header
@@ -184,6 +216,7 @@ window.I18N = (function () {
 
       // update / news banners
       "btn.update": "Update",
+      "btn.cancel": "Cancel",
       "btn.releaseNotes": "Release notes",
       "update.available": "New version {latest} (current {current})",
       "update.running": "Updating… {step}{percent}",
@@ -202,7 +235,8 @@ window.I18N = (function () {
       "btn.look": "Look",
       "btn.dismiss": "Dismiss",
       "msg.upToDate": "Up to date ({current})",
-      "confirm.update": "Update to {latest} now?",
+      "confirm.update": "Update to {latest}?",
+      "confirm.updateText": "The new version goes into a new folder, models are hard linked, and the old folder is left as it is. Basalt uses the new version from its next start.",
 
       // tabs
       "tab.basalt": "Basalt",
@@ -261,6 +295,11 @@ window.I18N = (function () {
       "row.configFile": "Config file",
       "config.otherOption": "Other file…",
       "hint.configFile": "A config file in the Basalt folder; only .json files whose content is Basalt settings are listed.",
+      "row.startupModel": "Load on startup",
+      "hint.startupModel": "By default the first model in the config is loaded. Another one is loaded once Basalt is ready; \"load nothing\" waits for the first request.",
+      "startup.follow": "Follow the config (first: {alias})",
+      "startup.none": "Load nothing (on the first request)",
+      "startup.missing": "{alias} (not in the config)",
 
       // connection
       "row.host": "Who can connect",
@@ -335,7 +374,32 @@ window.I18N = (function () {
       "msg.autoFound": "Found automatically",
       "msg.confirmed": "Confirmed",
       "msg.settingsDisabledTitle": "Settings can only be changed while stopped",
+      "confirm.generateKeyTitle": "Generate a new key?",
       "confirm.generateKey": "This replaces the existing key. Are you sure?",
+
+      // model library
+      "section.library": "Model library",
+      "btn.refresh": "Refresh",
+      "btn.cancelDownload": "Cancel download",
+      "library.downloaded": "Downloaded",
+      "library.notDownloaded": "Not downloaded yet",
+      "library.empty": "None",
+      "library.new": "New",
+      "library.filesCount": "{n} file(s)",
+      "library.free": "{free} GB free on disk",
+      "library.errors": "The list is incomplete: {errors}",
+      "btn.download": "Download",
+      "btn.downloadResume": "Resume",
+      "btn.downloadAgain": "Download again",
+      "btn.addToConfig": "Add to config",
+      "confirm.downloadTitle": "Download {file}?",
+      "confirm.downloadText": "Size {size} GB, {free} GB free on disk. When it finishes it is written into {config}; a backup is made first.",
+      "confirm.downloadTextNoSpace": "Size {size} GB. When it finishes it is written into {config}; a backup is made first.",
+      "dl.downloading": "Downloading {file}: {percent}% ({done} / {total} GB)",
+      "dl.verifying": "Verifying {file}: {percent}% ({done} / {total} GB)",
+      "msg.downloadDone": "{file} downloaded and added to the config",
+      "msg.downloadFailed": "Download failed: {message}",
+      "msg.downloadCancelled": "Download cancelled",
     },
   };
 

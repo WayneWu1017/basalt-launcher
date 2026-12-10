@@ -1,21 +1,24 @@
 //! The Tauri commands the control window calls. Names and shapes are the contract with ui/app.js
 //! (and with tests/ui_lint.js). Everything that touches the disk or runs a program goes through
 //! `spawn_blocking`, because a sync command would run on the main thread and freeze the window.
+use std::ffi::OsString;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use basalt_launcher::app::{base_url, view_url};
 use basalt_launcher::checks::{self, Finding};
+use basalt_launcher::download;
 use basalt_launcher::health::{self, ModelStatus};
 use basalt_launcher::i18n::{self, pick, Lang};
 use basalt_launcher::keyfile;
 use basalt_launcher::logtail;
+use basalt_launcher::models;
 use basalt_launcher::net;
 use basalt_launcher::news::{self, Snapshot};
 use basalt_launcher::patch;
@@ -56,6 +59,15 @@ pub struct AppState {
     news_seen: Arc<Mutex<Option<Snapshot>>>,
     /// Where the update thread reports itself. `None` when nothing runs.
     update_progress: Arc<Mutex<Option<UpdateProgress>>>,
+    /// Bumped on every start and stop. The background model-load thread gives itself up when it
+    /// changes, so a stale load never touches a run that is not the one it started for.
+    load_generation: Arc<AtomicU64>,
+    /// Why the model the settings asked for failed to load, if it did.
+    load_error: Arc<Mutex<Option<String>>>,
+    /// Where the download thread reports itself. Idle by default.
+    download_progress: Arc<Mutex<DownloadProgress>>,
+    /// Set by `cancel_download`; the download thread stops at the next chunk boundary.
+    download_cancel: Arc<AtomicBool>,
 }
 
 pub struct TrayParts {
@@ -75,11 +87,22 @@ impl AppState {
             tray: Arc::new(Mutex::new(None)),
             news_seen: Arc::new(Mutex::new(None)),
             update_progress: Arc::new(Mutex::new(None)),
+            load_generation: Arc::new(AtomicU64::new(0)),
+            load_error: Arc::new(Mutex::new(None)),
+            download_progress: Arc::new(Mutex::new(DownloadProgress::idle())),
+            download_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn load_settings(&self) -> Result<Settings, String> {
         settings::load(&self.settings_path)
+    }
+
+    /// `<basalt_dir>\<config_file>` and the `models` folder next to it.
+    fn paths(s: &Settings) -> (PathBuf, PathBuf) {
+        let config_path = Path::new(&s.basalt_dir).join(&s.config_file);
+        let models_dir = config_path.parent().unwrap_or(Path::new("")).join("models");
+        (config_path, models_dir)
     }
 
     fn key(&self, s: &Settings) -> Option<String> {
@@ -231,9 +254,46 @@ pub async fn start(state: State<'_, AppState>) -> Result<(), String> {
                 .collect();
             return Err(lines.join("\n"));
         }
-        let spec = command::build(&s, st.key(&s).is_some())?;
+        // 設定讀不到就當空字串；規劃啟動要看 `startup_model` 在不在設定裡。
+        let (config_path, _models_dir) = AppState::paths(&s);
+        let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        let plan = models::startup_plan(&models::config_models(&text, config_path.parent().unwrap_or(Path::new(""))), &s.startup_model);
+        let mut spec = command::build(&s, st.key(&s).is_some())?;
+        if plan.lazy && !spec.args.iter().any(|a| a == "--lazy") {
+            spec.args.push(OsString::from("--lazy"));
+        }
+        // 先 bump 世代並清錯誤：新的啟動作廢舊的載入執行緒，UI 也不再看到上次的錯。
+        st.load_generation.fetch_add(1, Ordering::SeqCst);
+        *st.load_error.lock().unwrap() = None;
         st.supervisor.start(spec, base_url(&s), READY_TIMEOUT)?;
-        *st.started_with.lock().unwrap() = Some(s);
+        *st.started_with.lock().unwrap() = Some(s.clone());
+        if let Some(name) = plan.load {
+            let st_for_load = st.clone();
+            let generation = st.load_generation.load(Ordering::SeqCst);
+            let base = base_url(&s);
+            let key = st.key(&s);
+            std::thread::spawn(move || {
+                // 等 Basalt 就緒再載入模型；任何時候世代變了就代表又有新的啟動或停止。
+                loop {
+                    if st_for_load.load_generation.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match st_for_load.supervisor.state() {
+                        RunState::Starting => std::thread::sleep(Duration::from_millis(500)),
+                        RunState::Ready => break,
+                        _ => return,
+                    }
+                }
+                if st_for_load.load_generation.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Err(e) = health::load_model(&base, key.as_deref(), &name) {
+                    if st_for_load.load_generation.load(Ordering::SeqCst) == generation {
+                        *st_for_load.load_error.lock().unwrap() = Some(e);
+                    }
+                }
+            });
+        }
         Ok(())
     })
     .await
@@ -243,6 +303,8 @@ pub async fn start(state: State<'_, AppState>) -> Result<(), String> {
 pub async fn stop(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
     blocking(move || {
+        // 停止也要 bump：還在等的載入執行緒就此作廢。
+        st.load_generation.fetch_add(1, Ordering::SeqCst);
         st.supervisor.stop();
         Ok(())
     })
@@ -256,6 +318,7 @@ pub struct Status {
     effort_end_on: bool,
     patch_present: Option<bool>,
     view_url: String,
+    load_error: Option<String>,
 }
 
 #[tauri::command]
@@ -280,6 +343,7 @@ pub async fn status(state: State<'_, AppState>) -> Result<Status, String> {
             effort_end_on: s.effort_end,
             patch_present: patch::detect(std::path::Path::new(&s.basalt_dir)),
             view_url: view_url(&s),
+            load_error: st.load_error.lock().unwrap().clone(),
         })
     })
     .await
@@ -491,8 +555,12 @@ fn step_name(step: Step) -> String {
 pub async fn start_update(state: State<'_, AppState>) -> Result<(), String> {
     let st = state.inner().clone();
     let st_for_blocking = st.clone();
-    // 檢查與標記 running 在同一個 lock 裡完成，任何網路工作之前。
+    // 檢查與標記 running 在同一個 lock 裡完成，任何網路工作之前。下載在跑時不更新。
     {
+        let download = state.download_progress.lock().unwrap();
+        if download.state == "downloading" || download.state == "verifying" {
+            return Err(pick("下載進行中，無法更新", "A download is running; cannot update"));
+        }
         let mut guard = state.update_progress.lock().unwrap();
         if guard.as_ref().is_some_and(|p| p.state == "running") {
             return Err(pick("更新已在進行中", "An update is already running"));
@@ -638,4 +706,252 @@ pub async fn read_log(previous: bool) -> Result<String, String> {
         ))
     })
     .await
+}
+
+// ---- 模型設定與下載 ----
+
+/// 目前設定檔裡列了哪些模型。讀不到設定檔回空清單，不報錯。
+#[tauri::command]
+pub async fn config_models(state: State<'_, AppState>) -> Result<Vec<models::ConfigModel>, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let s = st.load_settings()?;
+        let (config_path, _models_dir) = AppState::paths(&s);
+        let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        Ok(models::config_models(&text, config_path.parent().unwrap_or(Path::new(""))))
+    })
+    .await
+}
+
+/// 模型庫：各 repo 的檔案、本機狀態、磁碟剩餘空間，以及抓 tree 時的錯誤。
+/// `basalt_dir` 沒設就回空清單，不碰網路。
+#[derive(Serialize)]
+pub struct Library {
+    files: Vec<LibraryFile>,
+    free_bytes: Option<u64>,
+    errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct LibraryFile {
+    repo: String,
+    file: String,
+    size: u64,
+    state: models::LocalState,
+    part_bytes: u64,
+    in_config: bool,
+}
+
+#[tauri::command]
+pub async fn model_library(state: State<'_, AppState>) -> Result<Library, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let s = st.load_settings()?;
+        if s.basalt_dir.trim().is_empty() {
+            return Ok(Library { files: Vec::new(), free_bytes: None, errors: Vec::new() });
+        }
+        let free = download::free_bytes(Path::new(&s.basalt_dir));
+        let (config_path, models_dir) = AppState::paths(&s);
+        let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        let in_config: std::collections::HashSet<String> =
+            models::config_models(&text, config_path.parent().unwrap_or(Path::new("")))
+                .into_iter()
+                .map(|m| m.file)
+                .collect();
+        let (files, errors) = models::fetch_library(&net::get_text);
+        let mut files = files
+            .into_iter()
+            .map(|f| {
+                let (state, part_bytes) = models::local_state(&models_dir, &f.file, f.size);
+                LibraryFile {
+                    in_config: in_config.contains(&f.file),
+                    repo: f.repo,
+                    file: f.file,
+                    size: f.size,
+                    state,
+                    part_bytes,
+                }
+            })
+            .collect::<Vec<_>>();
+        files.sort_by(|a, b| (&a.repo, &a.file).cmp(&(&b.repo, &b.file)));
+        Ok(Library { files, free_bytes: free, errors })
+    })
+    .await
+}
+
+/// 下載執行緒回報的進度。`state` 是 `idle|downloading|verifying|done|failed|cancelled`。
+#[derive(Serialize, Clone)]
+pub struct DownloadProgress {
+    state: String,
+    file: String,
+    done: u64,
+    total: u64,
+    message: String,
+}
+
+impl DownloadProgress {
+    fn idle() -> Self {
+        DownloadProgress {
+            state: "idle".to_string(),
+            file: String::new(),
+            done: 0,
+            total: 0,
+            message: String::new(),
+        }
+    }
+}
+
+/// repo 只接受 `jesdga/<名字>`：恰好一個 `/`，其餘字元限 ASCII 英數字與 `-`、`_`、`.`。
+fn valid_repo(repo: &str) -> bool {
+    if !repo.starts_with("jesdga/") {
+        return false;
+    }
+    let name = &repo["jesdga/".len()..];
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+/// 下載一個模型檔：重新抓 tree 確認檔案在、檢查空間，然後開執行緒下載、驗證、寫進設定檔。
+/// 檢查與標記 downloading 在任何網路工作之前的同一個 lock 裡完成；後面的檢查失敗就清回 idle。
+/// `?` 不會把狀態留在 downloading。
+#[tauri::command]
+pub async fn start_download(state: State<'_, AppState>, repo: String, file: String) -> Result<(), String> {
+    let st = state.inner().clone();
+    let s = blocking(move || st.load_settings()).await?;
+    if s.basalt_dir.trim().is_empty() {
+        return Err(pick("尚未設定 Basalt 資料夾", "The Basalt folder is not set yet"));
+    }
+    // 下載或更新其一在跑就不開始；檢查與標記在同一個 lock 裡完成。
+    {
+        let mut guard = state.download_progress.lock().unwrap();
+        if guard.state == "downloading" || guard.state == "verifying" {
+            return Err(pick("已有下載進行中", "A download is already running"));
+        }
+        if state.update_progress.lock().unwrap().as_ref().is_some_and(|p| p.state == "running") {
+            return Err(pick("更新進行中，無法下載模型", "An update is running; cannot download a model"));
+        }
+        *guard = DownloadProgress { state: "downloading".to_string(), file: file.clone(), ..DownloadProgress::idle() };
+        state.download_cancel.store(false, Ordering::SeqCst);
+    }
+    let file_for_blocking = file.clone();
+    let repo_for_blocking = repo.clone();
+    let result = blocking(move || {
+        if !valid_repo(&repo_for_blocking) {
+            return Err(pick("不支援的 repo", "Unsupported repository"));
+        }
+        if !models::is_safe_model_file(&file_for_blocking) {
+            return Err(pick("不支援的檔案名稱", "Unsupported file name"));
+        }
+        let (config_path, models_dir) = AppState::paths(&s);
+        // 不信任前端傳來的東西：重新抓 tree，確認檔案真的在。
+        let tree = models::parse_remote_tree(&repo_for_blocking, &net::get_text(&news::tree_url(&repo_for_blocking))?)?;
+        let remote = tree
+            .iter()
+            .find(|f| f.file == file_for_blocking)
+            .ok_or_else(|| pick("模型庫裡找不到這個檔案", "The file is not in the model library"))?
+            .clone();
+        let (state, part) = models::local_state(&models_dir, &file_for_blocking, remote.size);
+        if state != models::LocalState::Present {
+            std::fs::create_dir_all(&models_dir)
+                .map_err(|e| format!("{}{e}", pick("無法建立 models 資料夾：", "Cannot create the models folder: ")))?;
+            // free_bytes 回報 None（算不出來）就跳過空間檢查。
+            if let Some(free) = download::free_bytes(Path::new(&s.basalt_dir)) {
+                let need = remote.size.saturating_sub(part) + (1_u64 << 30);
+                if free < need {
+                    let gb = 1_u64 << 30;
+                    return Err(pick(
+                        &format!("空間不足：需要 {:.1} GB，剩餘 {:.1} GB", need as f64 / gb as f64, free as f64 / gb as f64),
+                        &format!("Not enough space: need {:.1} GB, {:.1} GB free", need as f64 / gb as f64, free as f64 / gb as f64),
+                    ));
+                }
+            }
+        }
+        // 執行緒只要知道要不要下載，以及同 repo 的所有檔案名稱。
+        let same_repo: Vec<String> = tree.into_iter().map(|f| f.file).collect();
+        Ok((config_path, models_dir, remote, same_repo, state != models::LocalState::Present))
+    })
+    .await;
+    let (config_path, models_dir, remote, same_repo, need_download) = match result {
+        Ok(value) => value,
+        Err(e) => {
+            // 執行緒還沒開始：把進度清回 idle。
+            *state.download_progress.lock().unwrap() = DownloadProgress::idle();
+            return Err(e);
+        }
+    };
+    let progress = state.download_progress.clone();
+    let cancel = state.download_cancel.clone();
+    progress.lock().unwrap().total = remote.size;
+    std::thread::spawn(move || {
+        // 下載、重讀設定、寫進設定檔全部收在同一個 Result：任何一步失敗都不留 `?`，
+        // 最後一律把 state 寫成 done / cancelled / failed。
+        let result: Result<(), String> = (|| {
+            if need_download {
+                let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
+                let fetcher = net::ranged_fetcher(&url);
+                let progress = progress.clone();
+                let cancel = cancel.clone();
+                download::download(
+                    &download::DownloadRequest {
+                        dest: &models_dir.join(&file),
+                        size: remote.size,
+                        sha256: &remote.sha256,
+                        chunk: download::CHUNK,
+                        retry_delay: Duration::from_secs(5),
+                    },
+                    &move |start, end| fetcher(start, end),
+                    &move |phase, done| {
+                        let mut p = progress.lock().unwrap();
+                        p.state = match phase {
+                            download::Phase::Downloading => "downloading".to_string(),
+                            download::Phase::Verifying => "verifying".to_string(),
+                        };
+                        p.done = done;
+                    },
+                    &move || cancel.load(Ordering::SeqCst),
+                )
+                .map_err(|e| match e {
+                    download::DownloadError::Cancelled => String::new(),
+                    download::DownloadError::Failed(msg) => msg,
+                })?;
+            }
+            // 下載完成（或本來就在）：重新讀設定檔，把這個檔加進去。
+            let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+            match models::add_to_config(&text, &file, &same_repo) {
+                Ok(Some(new)) => {
+                    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                    models::save_config(&config_path, &new, stamp)?;
+                }
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
+            Ok(())
+        })();
+        let mut p = progress.lock().unwrap();
+        match result {
+            Ok(()) => {
+                p.done = remote.size;
+                p.state = "done".to_string();
+            }
+            Err(msg) if msg.is_empty() => p.state = "cancelled".to_string(),
+            Err(msg) => {
+                p.state = "failed".to_string();
+                p.message = msg;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// 下載進度。沒在下載時 `state` 是 `idle`。
+#[tauri::command]
+pub async fn download_status(state: State<'_, AppState>) -> Result<DownloadProgress, String> {
+    Ok(state.download_progress.lock().unwrap().clone())
+}
+
+/// 請下載執行緒在下一個 chunk 邊界停下。
+#[tauri::command]
+pub async fn cancel_download(state: State<'_, AppState>) -> Result<(), String> {
+    state.download_cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }

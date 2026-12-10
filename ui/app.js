@@ -28,6 +28,10 @@ const state = {
   news: null,           // last check_updates news, so a language change can redraw the rows
   lastInfo: null,       // last check_updates result, for the same reason
   checkTimer: null,     // setInterval handle of the 24-hour check
+  library: null,        // last model_library result, for the download question and a language change
+  startupModel: "",     // saved choice; the select is only filled once the config has been read
+  configModels: null,   // last config_models result, null until the first one
+  lastLoadError: "",    // last status().load_error shown, so the same one is shown once
 };
 
 function invoke(name, args) {
@@ -134,6 +138,14 @@ function renderStatus(status) {
   renderFailure(status);
   renderModels(status);
   setSettingsEnabled(name !== "Starting" && name !== "Ready");
+  // A load error (a model that could not be loaded after start) is shown once per value.
+  const loadError = status && typeof status.load_error === "string" ? status.load_error : "";
+  if (loadError !== "" && loadError !== state.lastLoadError) {
+    state.lastLoadError = loadError;
+    showMessage(loadError, true);
+  } else if (loadError === "") {
+    state.lastLoadError = "";
+  }
 }
 
 // ---- embedded Basalt page ----
@@ -303,6 +315,8 @@ function setSettingsEnabled(enabled) {
   card.title = enabled ? "" : t("msg.settingsDisabledTitle");
   settingsDisabled = !enabled;
   byId("keyRestartNote").hidden = enabled;
+  // #librarySection sits after the card on purpose: it stays usable while Basalt runs, so the
+  // library buttons are not locked here; only download polling locks them (setLibraryButtonsEnabled).
 }
 
 // ---- settings form ----
@@ -323,6 +337,8 @@ function fillSettingsForm(settings) {
   // The config select always starts from the saved file; the folder's list
   // replaces it as soon as it arrives.
   rebuildConfigSelect([settings.config_file], settings.config_file);
+  state.startupModel = settings.startup_model || "";
+  renderStartupOptions();
 
   const select = byId("hostSelect");
   const custom = byId("hostCustom");
@@ -389,6 +405,7 @@ function gatherSettings() {
     minimize_to_tray: byId("minimizeToTray").checked,
     language: byId("languageSelect").value,
     key_file: byId("keyFile").value.trim(),
+    startup_model: state.startupModel,
   };
 }
 
@@ -685,6 +702,7 @@ async function runChecks(saveFirst) {
       return;
     }
     showSaveState("");
+    await refreshConfigModels();
   }
   const res = await call("run_checks");
   if (res.ok) {
@@ -739,6 +757,7 @@ function addNewsRow(text, repo) {
 
 function renderNews(news) {
   state.news = news;
+  if (state.library) renderLibrary(state.library);
   const banner = byId("newsBanner");
   const list = byId("newsList");
   while (list.firstChild) list.removeChild(list.firstChild);
@@ -846,9 +865,26 @@ function startUpdatePolling() {
   poll();
 }
 
+// Our own modal instead of window.confirm. Esc and "cancel" both resolve to false.
+function askConfirm({ title, text, ok }) {
+  const dialog = byId("confirmDialog");
+  if (dialog.open) return Promise.resolve(false);
+  byId("confirmTitle").textContent = title;
+  byId("confirmText").textContent = text;
+  byId("confirmOk").textContent = ok;
+  dialog.returnValue = ""; // Esc leaves it unchanged, so an old "ok" must not survive
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    dialog.showModal();
+    byId("confirmCancel").focus();
+  });
+}
+
 async function startUpdate() {
   if (state.updating) return;
-  if (!window.confirm(t("confirm.update", { latest: state.lastInfo && state.lastInfo.latest ? state.lastInfo.latest : "" }))) return;
+  const latest = state.lastInfo && state.lastInfo.latest ? state.lastInfo.latest : "";
+  const yes = await askConfirm({ title: t("confirm.update", { latest }), text: t("confirm.updateText"), ok: t("btn.update") });
+  if (!yes || state.updating) return;
   const res = await call("start_update");
   if (!res.ok) return;
   setUpdating(true);
@@ -859,6 +895,317 @@ async function startUpdate() {
 function renderUpdateNotices() {
   if (state.lastInfo) renderUpdateBanner(state.lastInfo);
   if (state.news) renderNews(state.news);
+}
+
+// ---- the startup model select and the model library ----
+
+const GB = 1024 * 1024 * 1024;
+
+// GiB with one decimal, labelled "GB" like the rest of the app.
+function gbText(bytes) {
+  return (Number(bytes) / GB).toFixed(1) + " GB";
+}
+
+// The path of the config file as Basalt sees it: <basalt_dir>\<config_file>.
+function configPathText() {
+  const dir = byId("basaltDir").value.trim();
+  const file = byId("configFile").value.trim();
+  if (dir === "") return file;
+  if (file === "") return dir;
+  return dir + "\\" + file;
+}
+
+function renderStartupOptions() {
+  const select = byId("startupModel");
+  const saved = state.startupModel;
+  while (select.firstChild) select.removeChild(select.firstChild);
+  const models = state.configModels || [];
+  const first = models.length > 0 ? models[0].alias : "";
+  const follow = document.createElement("option");
+  follow.value = "";
+  follow.textContent = t("startup.follow", { alias: first });
+  select.appendChild(follow);
+  for (const model of models) {
+    const option = document.createElement("option");
+    option.value = model.alias;
+    option.textContent = model.alias;
+    select.appendChild(option);
+  }
+  const none = document.createElement("option");
+  none.value = "(none)";
+  none.textContent = t("startup.none");
+  select.appendChild(none);
+  // A saved value that is not in the list still shows up, so the user sees what is saved.
+  if (saved !== "" && saved !== "(none)" && !models.some((m) => m.alias === saved)) {
+    const extra = document.createElement("option");
+    extra.value = saved;
+    extra.textContent = state.configModels === null ? saved : t("startup.missing", { alias: saved });
+    select.appendChild(extra);
+  }
+  select.value = saved;
+}
+
+// Re-read config_models. Called from init, after the folder / config file change (once the save
+// that goes with them has finished), and after a download.
+async function refreshConfigModels() {
+  const res = await call("config_models", {}, { silent: true });
+  if (!res.ok) return;
+  state.configModels = Array.isArray(res.value) ? res.value : [];
+  renderStartupOptions();
+  renderLocalModels();
+}
+
+function renderLocalModels() {
+  const list = byId("localModels");
+  while (list.firstChild) list.removeChild(list.firstChild);
+  const models = (state.configModels || []).filter((m) => typeof m.size === "number");
+  if (models.length === 0) {
+    const li = document.createElement("li");
+    li.className = "libraryEmpty";
+    li.textContent = t("library.empty");
+    list.appendChild(li);
+    return;
+  }
+  for (const model of models) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "libraryName";
+    name.textContent = model.alias;
+    const size = document.createElement("span");
+    size.className = "librarySize mono";
+    size.textContent = gbText(model.size);
+    li.appendChild(name);
+    li.appendChild(size);
+    list.appendChild(li);
+  }
+}
+
+// One row of a repo: the file name without ".basalt", its size, a "new" mark for a repo or file
+// that the news has not listed before, and one button.
+function addLibraryRow(container, repo, file, isNew) {
+  const row = document.createElement("div");
+  row.className = "libraryRow";
+  const name = document.createElement("span");
+  name.className = "libraryName mono";
+  name.textContent = file.file.replace(/\.basalt$/, "");
+  row.appendChild(name);
+  if (isNew) {
+    const mark = document.createElement("span");
+    mark.className = "libraryNew";
+    mark.textContent = t("library.new");
+    row.appendChild(mark);
+  }
+  let buttonLabel = null;
+  let needsConfirm = false;
+  if (file.state === "absent" || file.state === "partial" || file.state === "different") {
+    buttonLabel = file.state === "partial" ? "btn.downloadResume"
+      : file.state === "different" ? "btn.downloadAgain" : "btn.download";
+    needsConfirm = true;
+  } else if (file.state === "present" && !file.in_config) {
+    buttonLabel = "btn.addToConfig";
+  }
+  if (buttonLabel !== null) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "secondary libraryBtn libraryOwnBtn";
+    btn.textContent = t(buttonLabel);
+    if (needsConfirm) {
+      btn.addEventListener("click", () => askDownload(repo, file));
+    } else {
+      btn.addEventListener("click", () => startDownload(repo, file));
+    }
+    row.appendChild(btn);
+  }
+  const size = document.createElement("span");
+  size.className = "librarySize mono";
+  size.textContent = gbText(file.size);
+  row.appendChild(size);
+  container.appendChild(row);
+}
+
+// Files that are already in the config and complete are not "not downloaded yet".
+function needsDownload(file) {
+  return !(file.state === "present" && file.in_config);
+}
+
+function renderLibrary(library) {
+  state.library = library;
+  const note = byId("libraryNote");
+  const errors = library && Array.isArray(library.errors) ? library.errors : [];
+  const parts = [];
+  if (library && typeof library.free_bytes === "number") parts.push(t("library.free", { free: (library.free_bytes / GB).toFixed(1) }));
+  if (errors.length > 0) parts.push(t("library.errors", { errors: errors.join("; ") }));
+  note.textContent = parts.join(" · ");
+  renderLocalModels();
+
+  const news = state.news;
+  const seenRepos = news && Array.isArray(news.new_repos) ? new Set(news.new_repos) : new Set();
+  const seenFiles = news && Array.isArray(news.files) ? new Set(news.files.map((f) => f.repo + "/" + f.file)) : new Set();
+  // Group by repo in the order the files arrive (the backend sorts them); repos with anything in
+  // the config come first and start open.
+  const groups = new Map();
+  const files = library && Array.isArray(library.files) ? library.files : [];
+  for (const file of files) {
+    if (!needsDownload(file)) continue;
+    if (!groups.has(file.repo)) groups.set(file.repo, []);
+    groups.get(file.repo).push(file);
+  }
+  // "In use" looks at every file of the repo, the downloaded ones included.
+  const used = new Set(files.filter((f) => f.in_config).map((f) => f.repo));
+  const repos = [...groups.keys()].sort((a, b) => (used.has(a) ? 0 : 1) - (used.has(b) ? 0 : 1));
+
+  const container = byId("remoteModels");
+  // Keep the user's open/closed state from the last render; new repos open when the repo has
+  // anything in the config, closed otherwise.
+  const openBefore = new Map([...container.querySelectorAll("details")].map((d) => [d.dataset.repo, d.open]));
+  while (container.firstChild) container.removeChild(container.firstChild);
+  if (repos.length === 0) {
+    const p = document.createElement("p");
+    p.className = "libraryEmpty";
+    p.textContent = t("library.empty");
+    container.appendChild(p);
+  }
+  for (const repo of repos) {
+    const group = groups.get(repo);
+    const details = document.createElement("details");
+    details.className = "libraryRepo";
+    details.dataset.repo = repo;
+    details.open = openBefore.has(repo) ? openBefore.get(repo) : used.has(repo);
+    const summary = document.createElement("summary");
+    summary.textContent = repo.replace(/^jesdga\//, "") + " — " + t("library.filesCount", { n: group.length });
+    details.appendChild(summary);
+    const body = document.createElement("div");
+    body.className = "libraryRepoBody";
+    for (const file of group) {
+      const isNew = seenRepos.has(repo) || seenFiles.has(repo + "/" + file.file);
+      addLibraryRow(body, repo, file, isNew);
+    }
+    details.appendChild(body);
+    container.appendChild(details);
+  }
+  setLibraryButtonsEnabled();
+}
+
+async function refreshLibrary() {
+  const res = await call("model_library");
+  if (!res.ok) return;
+  const value = res.value || {};
+  renderLibrary({
+    files: Array.isArray(value.files) ? value.files : [],
+    free_bytes: typeof value.free_bytes === "number" ? value.free_bytes : null,
+    errors: Array.isArray(value.errors) ? value.errors : [],
+  });
+}
+
+// ---- downloads ----
+
+let libraryPolling = false;
+let downloadTimer = null;
+let downloadPollPending = false;
+let downloadFile = "";
+
+// All library buttons follow one flag: locked while a download runs. They stay usable while Basalt runs.
+function setLibraryButtonsEnabled() {
+  const locked = libraryPolling;
+  for (const btn of byId("librarySection").querySelectorAll(".libraryBtn")) btn.disabled = locked;
+  byId("libraryRefreshBtn").disabled = locked;
+}
+
+function downloadPercent(status) {
+  const total = typeof status.total === "number" ? status.total : 0;
+  const done = typeof status.done === "number" ? status.done : 0;
+  return total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0;
+}
+
+function renderDownloadStatus(status) {
+  const state_ = typeof status.state === "string" ? status.state : "";
+  const file = typeof status.file === "string" ? status.file : "";
+  downloadFile = file;
+  const total = typeof status.total === "number" ? status.total : 0;
+  const done = typeof status.done === "number" ? status.done : 0;
+  const percent = downloadPercent(status);
+  const box = byId("downloadBox");
+  box.hidden = false;
+  if (state_ === "verifying") {
+    byId("downloadText").textContent = t("dl.verifying", { file, percent, done: (done / GB).toFixed(1), total: (total / GB).toFixed(1) });
+  } else {
+    byId("downloadText").textContent = t("dl.downloading", { file, percent, done: (done / GB).toFixed(1), total: (total / GB).toFixed(1) });
+  }
+  byId("downloadBar").value = percent;
+}
+
+// Polls download_status every 500 ms until the backend leaves "downloading"/"verifying". The
+// final message and the refreshes happen once; transient poll errors are not shown.
+function startDownloadPolling() {
+  libraryPolling = true;
+  setLibraryButtonsEnabled();
+  byId("downloadBox").hidden = false;
+  if (downloadTimer !== null) clearInterval(downloadTimer);
+  let finished = false;
+  const poll = async () => {
+    if (downloadPollPending) return;
+    downloadPollPending = true;
+    try {
+      const status = await invoke("download_status");
+      const state_ = status && typeof status.state === "string" ? status.state : "idle";
+      if (state_ === "downloading" || state_ === "verifying") {
+        renderDownloadStatus(status);
+      } else if (!finished) {
+        finished = true;
+        clearInterval(timer);
+        downloadTimer = null;
+        libraryPolling = false;
+        setLibraryButtonsEnabled();
+        byId("downloadBox").hidden = true;
+        if (state_ === "done") {
+          showMessage(t("msg.downloadDone", { file: status.file || downloadFile }), false);
+        } else if (state_ === "failed") {
+          showMessage(t("msg.downloadFailed", { message: status.message || "" }), true);
+        } else if (state_ === "cancelled") {
+          showMessage(t("msg.downloadCancelled"), false);
+        }
+        // The lists (and the config they were read from) change with the download.
+        await refreshConfigModels();
+        await refreshLibrary();
+      }
+    } catch (e) {
+      // Transient polling errors are not shown; the next tick retries.
+    } finally {
+      downloadPollPending = false;
+    }
+  };
+  const timer = setInterval(poll, 500);
+  poll();
+}
+
+// Ask before downloading; the question names the file, its size, the free space and the config
+// file that gets written. Then start_download and poll.
+async function askDownload(repo, file) {
+  if (libraryPolling || state.updating) return;
+  const size = (file.size / GB).toFixed(1);
+  const config = configPathText();
+  const params = { file: file.file, size, config };
+  let text;
+  if (typeof (state.library || {}).free_bytes === "number") {
+    text = t("confirm.downloadText", { ...params, free: (state.library.free_bytes / GB).toFixed(1) });
+  } else {
+    text = t("confirm.downloadTextNoSpace", params);
+  }
+  const yes = await askConfirm({ title: t("confirm.downloadTitle", params), text, ok: t("btn.download") });
+  if (!yes) return;
+  startDownload(repo, file);
+}
+
+async function startDownload(repo, file) {
+  if (libraryPolling) return;
+  const res = await call("start_download", { repo, file: file.file });
+  if (!res.ok) return;
+  startDownloadPolling();
+}
+
+// The backend keeps the .part; the polling that is already running sees "cancelled".
+async function cancelDownload() {
+  await call("cancel_download");
 }
 
 // ---- polling ----
@@ -956,7 +1303,10 @@ async function saveKey() {
 }
 
 async function generateKey() {
-  if (state.keyPresent && !window.confirm(t("confirm.generateKey"))) return;
+  if (state.keyPresent) {
+    const yes = await askConfirm({ title: t("confirm.generateKeyTitle"), text: t("confirm.generateKey"), ok: t("btn.generateKey") });
+    if (!yes) return;
+  }
   const res = await call("generate_key");
   if (res.ok) {
     clearKeyInput();
@@ -1018,9 +1368,11 @@ async function applyLanguage() {
   rebuildConfigSelect(
     [...byId("configSelect").options].map((o) => o.value).filter((v) => v !== "__other__"),
     byId("configFile").value.trim());
+  renderStartupOptions();
   if (state.lastTailscale !== undefined) renderTailscale(state.lastTailscale);
   renderUpdateNotices();
   renderKeyStatus({ present: state.keyPresent });
+  if (state.library) renderLibrary(state.library);
   // Texts that JS sets and that a static data-i18n pass would otherwise reset or leave behind.
   byId("revealKeyBtn").textContent = t(state.keyRevealed ? "btn.hide" : "btn.show");
   for (const btn of byId("dirCandidates").querySelectorAll("button")) btn.textContent = t("btn.use");
@@ -1079,6 +1431,16 @@ function wireEvents() {
     scheduleChecks();
   });
 
+  // The startup model is a settings field like the others: it is saved through the debounce.
+  byId("startupModel").addEventListener("change", () => {
+    state.startupModel = byId("startupModel").value;
+    scheduleChecks();
+  });
+
+  // The model library stays usable while Basalt runs.
+  byId("libraryRefreshBtn").addEventListener("click", refreshLibrary);
+  byId("downloadCancelBtn").addEventListener("click", cancelDownload);
+
   // The folder field: typing refreshes the config list after 500 ms and saves
   // after 700 ms; picking a folder or a candidate does both immediately.
   byId("basaltDir").addEventListener("input", () => {
@@ -1122,6 +1484,7 @@ async function init() {
   const settingsRes = await call("get_settings");
   if (settingsRes.ok) {
     fillSettingsForm(settingsRes.value);
+    refreshConfigModels();
     const dir = byId("basaltDir").value.trim();
     if (dir === "") {
       await detectDir(false);
@@ -1135,6 +1498,17 @@ async function init() {
   await pollStatus();
   setInterval(pollStatus, 1000);
   startUpdateChecks();
+  // The model library is fetched in the background last: a slow network must not hold up init.
+  refreshLibrary();
+  // A page reload during a download: the backend still says "downloading"/"verifying", so keep polling it.
+  try {
+    const download = await invoke("download_status");
+    if (download && (download.state === "downloading" || download.state === "verifying")) {
+      startDownloadPolling();
+    }
+  } catch (e) {
+    // No status (yet): nothing to continue.
+  }
   // A page reload during an update: the backend still says "running", so keep polling it.
   try {
     const progress = await invoke("update_status");

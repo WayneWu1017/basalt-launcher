@@ -67,6 +67,57 @@ pub fn fetch_models(base: &str, key: Option<&str>) -> Result<Vec<ModelStatus>, S
     parse_models(&body)
 }
 
+/// 請 Basalt 載入一個模型：`POST {base}/v1/load`，body `{"model": name}`，
+/// `Content-Type: application/json`，有 key 帶 `Authorization: Bearer`。不走 proxy、不帶
+/// `Origin`（不是瀏覽器），整體逾時 30 分鐘（大模型載入可能很久）。200 → Ok；其他 →
+/// `Err` 含狀態碼與回應裡的 `error.message`。錯誤訊息絕不含 key。
+pub fn load_model(base: &str, key: Option<&str>, name: &str) -> Result<(), String> {
+    let url = format!("{}/v1/load", base.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(30 * 60)))
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    let mut request = agent
+        .post(&url)
+        .header("Content-Type", "application/json");
+    if let Some(key) = key {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    // 模型名稱只進 body，錯誤訊息不引用 body 以外的請求資訊。
+    let body = serde_json::to_string(&serde_json::json!({ "model": name }))
+        .map_err(|e| format!("{}{e}", pick("無法組出載入請求: ", "Cannot build the load request: ")))?;
+    let mut response = request
+        .send(body.as_str())
+        .map_err(|e| format!("{}{e}", pick("無法載入模型: ", "Cannot load the model: ")))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        let detail = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        return Err(match detail {
+            detail if detail.is_empty() => pick(
+                &format!("載入模型失敗：HTTP {status}"),
+                &format!("Failed to load the model: HTTP {status}"),
+            ),
+            detail => pick(
+                &format!("載入模型失敗：HTTP {status}：{detail}"),
+                &format!("Failed to load the model: HTTP {status}: {detail}"),
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// 發一個 GET，逾時 2 秒。回 (HTTP 狀態碼, 回應本文)。
 /// 錯誤訊息只含狀態或底層錯誤，絕不引用要求位址或標頭（key 可能在標頭裡）。
 fn http_get(url: &str, key: Option<&str>) -> Result<(u16, String), String> {
@@ -108,6 +159,50 @@ fn http_get(url: &str, key: Option<&str>) -> Result<(u16, String), String> {
 
 #[cfg(test)]
 mod tests {
+    /// 只接一個連線的假 Basalt：回傳收到的請求原文。
+    fn one_request_server(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !String::from_utf8_lossy(&got).contains(r#"{"model":"B"}"#) {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        (base, handle)
+    }
+
+    #[test]
+    fn load_model_posts_json_with_the_key_and_no_origin() {
+        let (base, server) = one_request_server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        super::load_model(&base, Some("sekret"), "B").unwrap();
+        let request = server.join().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("post /v1/load "), "{request}");
+        assert!(request.contains("content-type: application/json"), "{request}");
+        assert!(request.contains("authorization: bearer sekret"), "{request}");
+        assert!(!request.contains("origin:"), "{request}");
+    }
+
+    #[test]
+    fn load_model_reports_the_server_message_without_the_key() {
+        let (base, server) = one_request_server(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 36\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"no room here\"}}",
+        );
+        let message = super::load_model(&base, Some("sekret"), "B").unwrap_err();
+        server.join().unwrap();
+        assert!(message.contains("503") && message.contains("no room here"), "{message}");
+        assert!(!message.contains("sekret"), "{message}");
+    }
+
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 

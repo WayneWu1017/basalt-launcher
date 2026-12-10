@@ -856,3 +856,193 @@ body.onLog .topbar { flex: none; }
 body.onLog .page { flex: 1 1 0; min-height: 0; width: 100%; box-sizing: border-box; padding-bottom: 12px; gap: 0; }
 body.onLog #tabLog { flex: 1 1 0; min-height: 0; gap: 8px; padding-top: 8px; }
 body.onLog .logView { flex: 1 1 0; min-height: 0; height: auto; }
+
+.confirmDialog {
+  width: min(420px, calc(100vw - 48px));
+  padding: 20px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .55);
+}
+
+.confirmDialog::backdrop {
+  background: rgba(0, 0, 0, .55);
+}
+
+.confirmTitle {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.confirmText {
+  margin: 0 0 18px;
+  color: var(--fg-2);
+}
+
+.confirmButtons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ---- 模型庫 ---- */
+
+.libraryHead {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.libraryHead .sectionTitle {
+  margin-bottom: 0;
+  flex: 1 1 auto;
+}
+
+.libraryHead button {
+  flex: none;
+}
+
+#libraryNote:not(:empty) {
+  margin-top: 6px;
+}
+
+.downloadBox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.downloadText {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+#downloadBar {
+  flex: 2 1 160px;
+  min-width: 120px;
+  height: 8px;
+}
+
+.downloadBox button {
+  flex: none;
+}
+
+.libraryTitle {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .08em;
+  color: var(--fg-2);
+  margin: 14px 0 8px;
+}
+
+.libraryList,
+.libraryRepos {
+  margin: 0;
+  padding: 0;
+}
+
+.libraryList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.libraryEmpty {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+.libraryRepo {
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.libraryRepo > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 6px 0;
+  color: var(--fg);
+}
+
+.libraryRepo > summary::-webkit-details-marker {
+  display: none;
+}
+
+.libraryRepo > summary::before {
+  content: "▸ ";
+  color: var(--fg-3);
+}
+
+.libraryRepo[open] > summary::before {
+  content: "▾ ";
+}
+
+.libraryRepoBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 8px 14px;
+}
+
+.libraryRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.libraryRow .libraryName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.libraryRow button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.librarySize {
+  flex: none;
+  min-width: 9ch;
+  text-align: right;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.libraryNew {
+  flex: none;
+  border: 1px solid var(--accent-line);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.libraryList li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.libraryList li .libraryName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}

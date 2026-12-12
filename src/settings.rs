@@ -22,6 +22,8 @@ pub struct Settings {
     pub allowed_hosts: Vec<String>,
     pub env: Vec<EnvVar>,
     pub effort_end: bool,
+    /// Start Basalt with `--vision dynamic` so models can read images.
+    pub vision: bool,
     pub extra_args: String,
     pub close_stops_basalt: bool,
     /// Minimising the control window hides it in the tray instead of leaving a taskbar button.
@@ -51,6 +53,7 @@ impl Default for Settings {
             allowed_hosts: Vec::new(),
             env: Vec::new(),
             effort_end: false,
+            vision: false,
             extra_args: String::new(),
             close_stops_basalt: false,
             minimize_to_tray: false,
@@ -211,6 +214,7 @@ mod tests {
         assert!(!s.effort_end);
         assert_eq!(s.extra_args, "");
         assert!(!s.close_stops_basalt);
+        assert!(!s.vision);
         assert!(!s.key_file.is_empty());
     }
 
@@ -245,6 +249,7 @@ mod tests {
                 value: "4096".to_string(),
             }],
             effort_end: true,
+            vision: true,
             extra_args: "--verbose".to_string(),
             close_stops_basalt: false,
             ..Default::default()
@@ -275,6 +280,7 @@ mod tests {
         assert_eq!(s.config_file, "basalt_config.json");
         assert_eq!(s.startup_model, "");
         assert!(!s.close_stops_basalt);
+        assert!(!s.vision);
         cleanup(&dir);
     }
 

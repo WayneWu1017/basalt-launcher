@@ -134,6 +134,9 @@ window.I18N = (function () {
       // model behaviour
       "effortEnd.text": "把「推理強度」的指示句放在提示的最後面（effort_end）",
       "hint.effortEnd": "需要有套用 patch 的 Basalt，是否已套用見上方標籤。",
+      "vision.text": "讓模型可以看圖片（vision）",
+      "hint.vision": "平常不占顯存，讀圖時才暫借。套用到設定檔裡的所有模型。",
+      "hint.visionRestart": "重新啟動 Basalt 後才會生效",
 
       // window
       "row.closeBehavior": "關閉視窗時",
@@ -349,6 +352,9 @@ window.I18N = (function () {
       // model behaviour
       "effortEnd.text": "Put the “reasoning effort” sentence at the end of the prompt (effort_end)",
       "hint.effortEnd": "Needs a Basalt with the patch applied; see the badge above.",
+      "vision.text": "Let models read images (vision)",
+      "hint.vision": "Takes no VRAM at rest and borrows some only while reading an image. Applies to every model in the config.",
+      "hint.visionRestart": "Takes effect after restarting Basalt.",
 
       // window
       "row.closeBehavior": "When the window is closed",

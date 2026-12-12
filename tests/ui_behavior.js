@@ -1,14 +1,15 @@
 // Behaviour tests for ui/: loads the real page in jsdom with a fake backend, then clicks, types and sends
-// messages. Run: node tests/ui_behavior.js [7|8|9|10|11]  (7 = one window and log tab, 8 = also update/news banners,
+// messages. Run: node tests/ui_behavior.js [7|8|9|10|11|12]  (7 = one window and log tab, 8 = also update/news banners,
 // 9 = also the startup model and the model library, 10 = also deleting a model,
-// 11 = also version marks, updating a model and checking versions).
+// 11 = also version marks, updating a model and checking versions,
+// 12 = also the vision switch).
 // Needs jsdom, which is not a project dependency: install it anywhere and point NODE_PATH at its
 // node_modules, for example  npm i --prefix %TEMP%\jsdom jsdom@26  then  set NODE_PATH=%TEMP%\jsdom\node_modules
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
 
-const stage = Number(process.argv[2] || 8);
+const stage = Number(process.argv[2] || 12);
 const ui = path.join(__dirname, "..", "ui");
 const read = (f) => fs.readFileSync(path.join(ui, f), "utf8");
 const VIEW = "http://127.0.0.1:18080/";
@@ -17,7 +18,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 const baseSettings = () => ({
   basalt_dir: "D:\\basalt\\old", config_file: "basalt_config.json", host: "127.0.0.1", port: 18080,
-  allowed_hosts: [], env: [], effort_end: false, extra_args: "", close_stops_basalt: false,
+  allowed_hosts: [], env: [], effort_end: false, vision: false, extra_args: "", close_stops_basalt: false,
   minimize_to_tray: false, language: "en", key_file: "k.txt", after_update: "python patch.py {dir}",
   startup_model: "",
 });
@@ -39,6 +40,7 @@ async function boot(overrides = {}) {
     info: { current: "v0.7.1", latest: "v0.7.1", newer: false, page: "https://github.com/jesdga95/basalt/releases", news: noNews(), errors: [] },
     progress: [{ state: "idle", step: "", percent: null, message: "" }],
     loadError: null,
+    visionOn: false,
     configModels: [
       { alias: "qwen", file: "qwen.basalt", size: 3 * GB },
       { alias: "llama", file: "llama.basalt", size: null },
@@ -70,7 +72,7 @@ async function boot(overrides = {}) {
     detect_tailscale: () => "NotInstalled",
     detect_basalt: () => [],
     list_configs: () => ["basalt_config.json"],
-    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
+    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, vision_on: backend.visionOn, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
     start: () => { backend.run = "Starting"; },
     stop: () => { backend.run = "Stopped"; },
     read_log: ({ previous }) => backend.log[previous],
@@ -688,6 +690,46 @@ test(11, "a check with nothing to hash still says it was a check", async () => {
   await click("libraryCheckBtn");
   await advance(500);
   eq($("message").textContent, "Version check finished", "not the download message");
+});
+
+// ---- stage 12: the vision switch ----
+
+test(12, "the vision switch is loaded and saved", async () => {
+  const { w, $, advance, backend } = await boot({ settings: { ...baseSettings(), vision: true } });
+  ok($("vision").checked, "filled from settings");
+  $("vision").checked = false;
+  $("vision").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  eq(backend.settings.vision, false, "saved");
+});
+
+test(12, "the vision switch stays usable while Basalt runs and says a restart is needed", async () => {
+  const { $, setRun, click } = await boot();
+  await setRun("Ready");
+  await click("tabBtnSettings"); // shown() checks hidden ancestors
+  ok(!$("vision").disabled, "the switch stays usable while Basalt runs");
+  ok(!shown($("visionRestartNote")), "no note while the switch matches the running Basalt");
+  await click("vision");
+  ok(shown($("visionRestartNote")), "the note shows when the switch differs");
+  await click("vision");
+  ok(!shown($("visionRestartNote")), "the note hides again");
+});
+
+test(12, "saving while Basalt runs does not rerun the checks", async () => {
+  const { $, setRun, click, advance, backend, count } = await boot();
+  await setRun("Ready");
+  const before = count("run_checks");
+  $("vision").click();
+  await advance(1000);
+  eq(count("run_checks"), before, "no run_checks while Basalt runs");
+  eq(backend.settings.vision, true, "still saved");
+});
+
+test(12, "no restart note while stopped", async () => {
+  const { $, click, advance } = await boot();
+  $("vision").click();
+  await advance(1000);
+  eq($("visionRestartNote").hidden, true, "no note while Basalt is stopped");
 });
 
 (async () => {

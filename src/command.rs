@@ -18,7 +18,8 @@ pub struct LaunchSpec {
 /// `program = <basalt_dir>\bin\basalt.exe`，`cwd = basalt_dir`；參數順序為
 /// `serve --config <basalt_dir\config_file> --host <host> --port <port>`，
 /// 接著每個 `allowed_hosts` 一組 `--allowed-host <名稱>`，`has_key` 為真才加
-/// `--api-key-file <key_file>`，最後是 `extra_args` 的斷詞結果。
+/// `--api-key-file <key_file>`；`vision` 為真時加 `--vision dynamic`（`extra_args` 裡又有
+/// `--vision` 則回 `Err`），最後是 `extra_args` 的斷詞結果。
 ///
 /// 注意：`extra_args` 用 `shell_words` 的 POSIX 規則斷詞，未加引號的反斜線是
 /// 跳脫字元。想在參數裡放 Windows 路徑（如 `C:\x\y`），必須寫成雙反斜線
@@ -80,6 +81,16 @@ pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
             &format!("Failed to parse extra_args: {}", e),
         )
     })?;
+    if s.vision {
+        if extra.iter().any(|w| w == "--vision" || w.starts_with("--vision=")) {
+            return Err(pick(
+                "額外參數已有 --vision，與看圖開關衝突；請關閉開關或刪除該參數",
+                "Extra args already has --vision, which conflicts with the vision switch. Turn the switch off or remove that argument.",
+            ));
+        }
+        args.push(OsString::from("--vision"));
+        args.push(OsString::from("dynamic"));
+    }
     args.extend(extra.into_iter().map(OsString::from));
 
     let mut env: Vec<(String, String)> = s
@@ -307,6 +318,82 @@ mod tests {
         assert!(build(&s, false).is_err());
     }
 
+    fn strs(spec: &LaunchSpec) -> Vec<String> {
+        spec.args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn vision_adds_dynamic() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            vision: true,
+            extra_args: "--verbose".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        let args = strs(&spec);
+        let idx = args.iter().position(|a| a == "--vision").expect("應含 --vision");
+        assert_eq!(args[idx + 1], "dynamic");
+        assert_eq!(args.last().unwrap(), "--verbose");
+    }
+
+    #[test]
+    fn vision_off_adds_nothing() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        assert!(!spec.args.iter().any(|a| a == "--vision"));
+    }
+
+    #[test]
+    fn vision_conflicts_with_extra_args() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            vision: true,
+            extra_args: "--vision cpu".to_string(),
+            ..Default::default()
+        };
+        let err = build(&s, false).unwrap_err();
+        assert!(err.contains("--vision"), "錯誤訊息應提到 --vision：{}", err);
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            vision: true,
+            extra_args: "--vision=off".to_string(),
+            ..Default::default()
+        };
+        let err = build(&s, false).unwrap_err();
+        assert!(err.contains("--vision"), "錯誤訊息應提到 --vision：{}", err);
+        // 開關關掉時，同樣的 extra_args 沒問題。
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            vision: false,
+            extra_args: "--vision cpu".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        let args = strs(&spec);
+        assert_eq!(&args[args.len() - 2..], ["--vision", "cpu"]);
+    }
+
+    #[test]
+    fn vision_exe_in_extra_args_is_not_a_conflict() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            vision: true,
+            extra_args: "--vision-exe x.exe".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        let args = strs(&spec);
+        assert!(args.contains(&"--vision".to_string()));
+        assert!(args.contains(&"x.exe".to_string()));
+    }
+
     #[test]
     fn build_errors_are_english_without_cjk() {
         let empty_dir = Settings::default();
@@ -329,6 +416,16 @@ mod tests {
                 },
                 false,
                 "BASALT_EFFORT_END",
+            ),
+            (
+                Settings {
+                    basalt_dir: r"D:\basalt".to_string(),
+                    vision: true,
+                    extra_args: "--vision cpu".to_string(),
+                    ..Default::default()
+                },
+                false,
+                "--vision",
             ),
             (
                 Settings {

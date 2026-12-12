@@ -148,6 +148,7 @@ function renderStatus(status) {
   } else if (loadError === "") {
     state.lastLoadError = "";
   }
+  renderVisionNote();
 }
 
 // ---- embedded Basalt page ----
@@ -280,6 +281,13 @@ function renderModels(status) {
   }
 }
 
+// The restart note under the vision switch: shown only while Basalt runs and the switch differs
+// from the value Basalt was started with; otherwise hidden.
+function renderVisionNote() {
+  byId("visionRestartNote").hidden = !(basaltRunning() && lastStatus
+    && byId("vision").checked !== Boolean(lastStatus.vision_on));
+}
+
 function renderChecks(findings) {
   const list = byId("checksList");
   while (list.firstChild) list.removeChild(list.firstChild);
@@ -304,8 +312,9 @@ function renderChecks(findings) {
 }
 
 // The window-level controls only affect the launcher window itself, so they stay usable while
-// Starting/Ready and are applied immediately; everything else waits for a stop.
-const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior"];
+// Starting/Ready and are applied immediately. The vision switch belongs to them too: it stays
+// usable while Basalt runs, is saved at once, and only its effect waits for the next start.
+const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior", "vision"];
 
 function setSettingsEnabled(enabled) {
   // While an update runs the form stays locked no matter what the status poll says.
@@ -329,6 +338,7 @@ function fillSettingsForm(settings) {
   byId("port").value = settings.port;
   byId("allowedHosts").value = (settings.allowed_hosts || []).join("\n");
   byId("effortEnd").checked = Boolean(settings.effort_end);
+  byId("vision").checked = Boolean(settings.vision);
   byId("extraArgs").value = settings.extra_args;
   byId("afterUpdate").value = settings.after_update || "";
   byId("closeBehavior").value = settings.close_stops_basalt ? "stop" : "tray";
@@ -401,6 +411,7 @@ function gatherSettings() {
     allowed_hosts: allowedHosts,
     env,
     effort_end: byId("effortEnd").checked,
+    vision: byId("vision").checked,
     extra_args: byId("extraArgs").value.trim(),
     after_update: byId("afterUpdate").value.trim(),
     close_stops_basalt: byId("closeBehavior").value !== "tray",
@@ -705,6 +716,8 @@ async function runChecks(saveFirst) {
     }
     showSaveState("");
     await refreshConfigModels();
+    // While Basalt runs the checks would report Basalt's own port as in use: save and stop.
+    if (basaltRunning()) return;
   }
   const res = await call("run_checks");
   if (res.ok) {
@@ -1581,6 +1594,12 @@ function wireEvents() {
   }
   // The language is saved and applied at once, then everything drawn from data is redrawn.
   byId("languageSelect").addEventListener("change", changeLanguage);
+
+  // The vision switch: saved through the debounce, and the restart note follows right away.
+  byId("vision").addEventListener("change", () => {
+    renderVisionNote();
+    scheduleChecks();
+  });
 
   byId("saveKeyBtn").addEventListener("click", saveKey);
   byId("generateKeyBtn").addEventListener("click", generateKey);

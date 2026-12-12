@@ -49,6 +49,11 @@ The launcher does not update itself. To upgrade, run the newer installer over th
 4. When ready, use the web page in the **Basalt** tab; the **Log** tab shows the console output of this run or the
    previous one.
 
+To let models read images, turn on **Let models read images (vision)** under Model behaviour (off by default).
+It starts Basalt with `--vision dynamic`, which takes no VRAM at rest. It applies to every model in the config,
+and a model file without a vision encoder will not load while it is on. If Basalt is running, restart it for the
+change to take effect.
+
 Rarely used options (environment variables, extra arguments) are under **Advanced**. On new installs closing the
 window keeps the launcher in the tray; the Window section can make closing stop Basalt and quit instead. However
 the launcher ends (even if it is killed), Basalt and its child processes end with it.

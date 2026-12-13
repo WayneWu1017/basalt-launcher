@@ -149,6 +149,7 @@ function renderStatus(status) {
     state.lastLoadError = "";
   }
   renderVisionNote();
+  renderMemoryNote();
 }
 
 // ---- embedded Basalt page ----
@@ -288,6 +289,21 @@ function renderVisionNote() {
     && byId("vision").checked !== Boolean(lastStatus.vision_on));
 }
 
+// The restart note under the memory inputs: shown only while Basalt runs and one of the two numbers
+// (empty counts as 0) differs from the value Basalt was started with; otherwise hidden.
+function renderMemoryNote() {
+  const numberOr = (id, fallback) => {
+    const raw = byId(id).value.trim();
+    if (raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const started = (key) => (lastStatus && typeof lastStatus[key] === "number" ? lastStatus[key] : 0);
+  byId("memoryRestartNote").hidden = !(basaltRunning() && lastStatus
+    && (numberOr("idleUnload", 0) !== started("idle_unload_min")
+      || numberOr("convCache", 0) !== started("conversation_cache_gib")));
+}
+
 function renderChecks(findings) {
   const list = byId("checksList");
   while (list.firstChild) list.removeChild(list.firstChild);
@@ -314,7 +330,7 @@ function renderChecks(findings) {
 // The window-level controls only affect the launcher window itself, so they stay usable while
 // Starting/Ready and are applied immediately. The vision switch belongs to them too: it stays
 // usable while Basalt runs, is saved at once, and only its effect waits for the next start.
-const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior", "vision"];
+const ALWAYS_ENABLED = ["languageSelect", "minimizeToTray", "closeBehavior", "vision", "idleUnload", "convCache"];
 
 function setSettingsEnabled(enabled) {
   // While an update runs the form stays locked no matter what the status poll says.
@@ -339,6 +355,8 @@ function fillSettingsForm(settings) {
   byId("allowedHosts").value = (settings.allowed_hosts || []).join("\n");
   byId("effortEnd").checked = Boolean(settings.effort_end);
   byId("vision").checked = Boolean(settings.vision);
+  byId("idleUnload").value = settings.idle_unload_min || 0;
+  byId("convCache").value = settings.conversation_cache_gib || 0;
   byId("extraArgs").value = settings.extra_args;
   byId("afterUpdate").value = settings.after_update || "";
   byId("closeBehavior").value = settings.close_stops_basalt ? "stop" : "tray";
@@ -384,6 +402,14 @@ function fillSettingsForm(settings) {
 
 function gatherSettings() {
   const portNumber = Number(byId("port").value);
+  // The two memory numbers: empty sends 0; a negative, non-integer or too large value is clamped to
+  // 100000 so save_settings refuses it instead of the page guessing a value.
+  const memoryOr = (id, max) => {
+    const raw = byId(id).value.trim();
+    if (raw === "") return 0;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 && n <= max ? n : 100000;
+  };
   let host = byId("hostSelect").value;
   if (host === "custom") host = byId("hostCustom").value.trim();
 
@@ -412,6 +438,8 @@ function gatherSettings() {
     env,
     effort_end: byId("effortEnd").checked,
     vision: byId("vision").checked,
+    idle_unload_min: memoryOr("idleUnload", 1440),
+    conversation_cache_gib: memoryOr("convCache", 1024),
     extra_args: byId("extraArgs").value.trim(),
     after_update: byId("afterUpdate").value.trim(),
     close_stops_basalt: byId("closeBehavior").value !== "tray",
@@ -708,6 +736,16 @@ async function runChecks(saveFirst) {
       showSaveState(t("msg.badPort"));
       return;
     }
+    // Same plain-sentence check for the two memory numbers: empty is fine (0).
+    for (const [id, max] of [["idleUnload", 1440], ["convCache", 1024]]) {
+      const raw = byId(id).value.trim();
+      if (raw === "") continue;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 0 || n > max) {
+        showSaveState(t("msg.badMemory"));
+        return;
+      }
+    }
     try {
       await invoke("save_settings", { settings: gatherSettings() });
     } catch (e) {
@@ -999,6 +1037,19 @@ function renderLocalModels() {
     size.textContent = gbText(model.size);
     li.appendChild(name);
     li.appendChild(size);
+    // The effective options: context length and KV format; a null value is the default and is
+    // marked as such. Nothing is said about the KV when the model's architecture is unknown.
+    const options = document.createElement("span");
+    options.className = "libraryOptions";
+    const mark = t("opt.defaultMark");
+    const context = typeof model.max_context === "number"
+      ? model.max_context.toLocaleString("en-US")
+      : (8192).toLocaleString("en-US") + mark;
+    let text = "context " + context;
+    if (model.kv !== null && model.kv !== undefined) text += " \u00b7 KV " + model.kv;
+    else if (model.kv_default !== null && model.kv_default !== undefined) text += " \u00b7 KV " + model.kv_default + mark;
+    options.textContent = text;
+    li.appendChild(options);
     // The version comes from the library's file with the same name; "unknown" (or no match, or
     // no library yet) shows nothing.
     const libFile = libraryFiles.find((f) => f.file === model.file);
@@ -1019,6 +1070,13 @@ function renderLocalModels() {
       updateBtn.addEventListener("click", () => askUpdate(libFile));
       li.appendChild(updateBtn);
     }
+    // The options button stays usable while Basalt runs (it is no deleteBtn/updateBtn).
+    const optionsBtn = document.createElement("button");
+    optionsBtn.type = "button";
+    optionsBtn.className = "secondary libraryBtn optionsBtn";
+    optionsBtn.textContent = t("btn.options");
+    optionsBtn.addEventListener("click", () => openModelOptions(model));
+    li.appendChild(optionsBtn);
     li.appendChild(makeDeleteBtn(model.file));
     list.appendChild(li);
   }
@@ -1144,6 +1202,121 @@ async function refreshLibrary() {
     free_bytes: typeof value.free_bytes === "number" ? value.free_bytes : null,
     errors: Array.isArray(value.errors) ? value.errors : [],
   });
+}
+
+// ---- per-model options ----
+
+const CONTEXT_CHOICES = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+const RUNNING_CHOICES = [1, 2, 4, 8];
+const DEFAULT_CONTEXT = 8192;
+const DEFAULT_RUNNING = 1;
+
+// Unique, ascending, as strings ready for the option value.
+function uniqueSorted(values) {
+  return [...new Set(values)].sort((a, b) => a - b).map(String);
+}
+
+// One <select>: the first entry is always the "not set" one (value ""), the rest are the given
+// values (strings). The own value is selected, or "" when it is not in the list.
+// `unset` is the label of the inherited/default value; `number` is true for the counts, which are
+// drawn with thousands separators.
+function fillOptSelect(select, values, own, unset, number) {
+  while (select.firstChild) select.removeChild(select.firstChild);
+  const unsetOption = document.createElement("option");
+  unsetOption.value = "";
+  unsetOption.textContent = t("opt.unset", { value: unset });
+  select.appendChild(unsetOption);
+  for (const value of values) {
+    const option = document.createElement("option");
+    option.value = String(value);
+    option.textContent = number ? Number(value).toLocaleString("en-US") : String(value);
+    select.appendChild(option);
+  }
+  select.value = values.map(String).includes(String(own)) ? String(own) : "";
+}
+
+// The options of one downloaded model: model_options fills the dialog, and "save" writes the
+// picks back with set_model_options. A hidden row keeps its own value; "" means not set.
+async function openModelOptions(model) {
+  const res = await call("model_options", { index: model.index, file: model.file });
+  if (!res.ok) return;
+  const info = res.value || {};
+  const own = info.own || {};
+  const inherited = info.inherited || {};
+  const contextLength = typeof info.context_length === "number" ? info.context_length : null;
+  const kvChoices = Array.isArray(info.kv_choices) ? info.kv_choices : [];
+  const runningSupported = Boolean(info.max_running_supported);
+  const overridden = Array.isArray(info.overridden) ? info.overridden : [];
+
+  const dialog = byId("modelDialog");
+  if (dialog.open) return;
+  byId("optTitle").textContent = t("opt.title", { alias: model.alias });
+
+  // Context: the power-of-two steps up to the model's length, its exact length and its own value.
+  const contextRow = byId("optContextRow");
+  contextRow.hidden = contextLength === null;
+  if (contextLength !== null) {
+    const values = CONTEXT_CHOICES.filter((v) => v <= contextLength);
+    if (!values.includes(contextLength)) values.push(contextLength);
+    if (typeof own.max_context === "number") values.push(own.max_context);
+    const select = byId("optContext");
+    fillOptSelect(select, uniqueSorted(values), own.max_context,
+      (inherited.max_context ?? DEFAULT_CONTEXT).toLocaleString("en-US"), true);
+  }
+
+  // KV: what the model's architecture offers, plus the own value when it is not among them.
+  const kvRow = byId("optKvRow");
+  kvRow.hidden = kvChoices.length === 0;
+  if (kvChoices.length > 0) {
+    const values = [...kvChoices];
+    if (typeof own.kv === "string" && own.kv !== "" && !values.includes(own.kv)) values.push(own.kv);
+    const select = byId("optKv");
+    const kvDefault = inherited.kv !== null && inherited.kv !== undefined ? inherited.kv : kvChoices[0];
+    fillOptSelect(select, values, own.kv, kvDefault, false);
+  }
+
+  // Requests at once, only for architectures that support it.
+  const runningRow = byId("optRunningRow");
+  runningRow.hidden = !runningSupported;
+  if (runningSupported) {
+    const values = [...RUNNING_CHOICES];
+    if (typeof own.max_running === "number") values.push(own.max_running);
+    const select = byId("optRunning");
+    const runningDefault = inherited.max_running !== null && inherited.max_running !== undefined
+      ? String(inherited.max_running) : String(DEFAULT_RUNNING);
+    fillOptSelect(select, uniqueSorted(values), own.max_running, runningDefault, false);
+  }
+
+  const override = byId("optOverride");
+  override.hidden = overridden.length === 0;
+  override.textContent = t("opt.overridden", { flags: overridden.join(" ") });
+  byId("optRestartNote").hidden = !basaltRunning();
+
+  dialog.returnValue = ""; // Esc leaves it unchanged, so an old "save" must not survive
+  const saved = await new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "save"), { once: true });
+    dialog.showModal();
+    byId("optCancel").focus();
+  });
+  if (!saved) return;
+
+  // A hidden row keeps its own value as it is; a visible one sends null for "" (not set).
+  const pick = (id, ownValue, numeric) => {
+    const row = byId(id + "Row");
+    if (row.hidden) return ownValue === undefined ? null : ownValue;
+    const value = byId(id).value;
+    if (value === "") return null;
+    return numeric ? Number(value) : value;
+  };
+  const options = {
+    max_context: pick("optContext", own.max_context, true),
+    kv: pick("optKv", own.kv, false),
+    max_running: pick("optRunning", own.max_running, true),
+  };
+  const written = await call("set_model_options", { index: model.index, file: model.file, options });
+  if (!written.ok) return;
+  showMessage(t("msg.optionsSaved"), false);
+  await refreshConfigModels();
 }
 
 // ---- downloads ----
@@ -1504,6 +1677,7 @@ async function applyLanguage() {
     [...byId("configSelect").options].map((o) => o.value).filter((v) => v !== "__other__"),
     byId("configFile").value.trim());
   renderStartupOptions();
+  if (state.configModels !== null) renderLocalModels();
   if (state.lastTailscale !== undefined) renderTailscale(state.lastTailscale);
   renderUpdateNotices();
   renderKeyStatus({ present: state.keyPresent });
@@ -1600,6 +1774,14 @@ function wireEvents() {
     renderVisionNote();
     scheduleChecks();
   });
+
+  // The memory numbers: saved through the debounce, and the restart note follows right away.
+  for (const id of ["idleUnload", "convCache"]) {
+    byId(id).addEventListener("change", () => {
+      renderMemoryNote();
+      scheduleChecks();
+    });
+  }
 
   byId("saveKeyBtn").addEventListener("click", saveKey);
   byId("generateKeyBtn").addEventListener("click", generateKey);

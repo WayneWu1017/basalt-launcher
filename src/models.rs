@@ -8,17 +8,24 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::i18n::pick;
+use crate::modelopts;
 use crate::news;
 
 /// 設定檔 `models[]` 的一項。`path` 是解析後的完整路徑（相對路徑以設定檔資料夾為基準），
-/// 只給後端用、不序列化；`size` 是檔案大小，檔案不存在為 `None`。
+/// 只給後端用、不序列化；`size` 是檔案大小，檔案不存在為 `None`。`index` 是它在 models[]
+/// 裡的位置（跳過的 entry 也計入）；`max_context`／`kv` 是有效值（自己的，沒有就用頂層
+/// `engine` 的）；`kv_default` 是這個模型架構的第一個 [`modelopts::kv_choices`]，架構未知為 `None`。
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ConfigModel {
+    pub index: usize,
     pub alias: String,
     pub file: String,
     #[serde(skip)]
     pub path: PathBuf,
     pub size: Option<u64>,
+    pub max_context: Option<u64>,
+    pub kv: Option<String>,
+    pub kv_default: Option<String>,
 }
 
 /// 設定檔 `models[]` 依序。`config_dir` 是設定檔所在資料夾；相對的 model 路徑以它為基準。
@@ -32,7 +39,7 @@ pub fn config_models(config_json: &str, config_dir: &Path) -> Vec<ConfigModel> {
     let Some(entries) = parsed.get("models").and_then(|m| m.as_array()) else {
         return models;
     };
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         let Some(model) = entry.get("model").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -48,11 +55,24 @@ pub fn config_models(config_json: &str, config_dir: &Path) -> Vec<ConfigModel> {
         let path = PathBuf::from(model);
         let path = if path.is_absolute() { path } else { config_dir.join(path) };
         let size = fs::metadata(&path).ok().map(|m| m.len());
+        // 有效值：entry 自己的，沒有就用頂層 engine 的。
+        let (own, engine) = modelopts::entry_options(config_json, index).unwrap_or_default();
+        let max_context = own.max_context.or(engine.max_context);
+        let kv = own.kv.or(engine.kv);
+        let kv_default = modelopts::read_model_info(&path)
+            .and_then(|i| i.arch)
+            .as_deref()
+            .and_then(|arch| modelopts::kv_choices(arch).first().copied())
+            .map(String::from);
         models.push(ConfigModel {
+            index,
             alias: alias.to_string(),
             file: file.to_string(),
             path,
             size,
+            max_context,
+            kv,
+            kv_default,
         });
     }
     models
@@ -388,10 +408,14 @@ mod tests {
 
     fn cm(alias: &str, file: &str) -> ConfigModel {
         ConfigModel {
+            index: 0,
             alias: alias.into(),
             file: file.into(),
             path: PathBuf::from(file),
             size: None,
+            max_context: None,
+            kv: None,
+            kv_default: None,
         }
     }
 
@@ -427,6 +451,34 @@ mod tests {
         // 壞 JSON、沒有 models → 空。
         assert!(super::config_models("not json", &dir).is_empty());
         assert!(super::config_models("{}", &dir).is_empty());
+    }
+
+    /// index 算進跳過的 entry；max_context／kv 用自己的，沒有就繼承 engine 的。
+    #[test]
+    fn config_models_reports_index_and_options() {
+        let dir = temp_dir("config-models-index");
+        let json = r#"{
+          "engine": {"max-context": 8192, "kv": "fp16"},
+          "models": [
+            {"alias": "Broken"},
+            {"alias": "Alpha", "model": "models/alpha.basalt"},
+            {"alias": "Beta", "model": "models/beta.basalt", "max-context": 4096, "kv": "int8"}
+          ]
+        }"#
+        .to_string();
+        let models = super::config_models(&json, &dir);
+        // 沒有 model 的 entry 被跳過，但 index 仍然計入。
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].index, 1);
+        assert_eq!(models[0].alias, "Alpha");
+        // engine 的值被繼承；檔案不存在 → kv_default 為 None。
+        assert_eq!(models[0].max_context, Some(8192));
+        assert_eq!(models[0].kv.as_deref(), Some("fp16"));
+        assert_eq!(models[0].kv_default, None);
+        // entry 自己設的就用自己設的。
+        assert_eq!(models[1].index, 2);
+        assert_eq!(models[1].max_context, Some(4096));
+        assert_eq!(models[1].kv.as_deref(), Some("int8"));
     }
 
     #[test]

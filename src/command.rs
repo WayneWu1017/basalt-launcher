@@ -18,13 +18,22 @@ pub struct LaunchSpec {
 /// `program = <basalt_dir>\bin\basalt.exe`，`cwd = basalt_dir`；參數順序為
 /// `serve --config <basalt_dir\config_file> --host <host> --port <port>`，
 /// 接著每個 `allowed_hosts` 一組 `--allowed-host <名稱>`，`has_key` 為真才加
-/// `--api-key-file <key_file>`；`vision` 為真時加 `--vision dynamic`（`extra_args` 裡又有
-/// `--vision` 則回 `Err`），最後是 `extra_args` 的斷詞結果。
+/// `--api-key-file <key_file>`；`vision` 為真時加 `--vision dynamic`、`idle_unload_min` 不為 0 時
+/// 加 `--idle-unload <分鐘×60>`、`conversation_cache_gib` 不為 0 時加
+/// `--conversation-cache-mib <GiB×1024>`（`extra_args` 裡又有該旗標則回 `Err`），
+/// 最後是 `extra_args` 的斷詞結果。
 ///
 /// 注意：`extra_args` 用 `shell_words` 的 POSIX 規則斷詞，未加引號的反斜線是
 /// 跳脫字元。想在參數裡放 Windows 路徑（如 `C:\x\y`），必須寫成雙反斜線
 /// （`C:\\x\\y`）或改用正斜線（`C:/x/y`）。
 pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
+    /// `extra_args` 斷詞後是否已有這個旗標（`--flag` 或 `--flag=...`）。
+    fn extra_has_flag(extra: &[String], flag: &str) -> bool {
+        extra
+            .iter()
+            .any(|w| w == flag || w.starts_with(&format!("{}=", flag)))
+    }
+
     if s.basalt_dir.trim().is_empty() {
         return Err(pick(
             "basalt_dir 不可為空，請先設定 Basalt 安裝目錄",
@@ -82,7 +91,7 @@ pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
         )
     })?;
     if s.vision {
-        if extra.iter().any(|w| w == "--vision" || w.starts_with("--vision=")) {
+        if extra_has_flag(&extra, "--vision") {
             return Err(pick(
                 "額外參數已有 --vision，與看圖開關衝突；請關閉開關或刪除該參數",
                 "Extra args already has --vision, which conflicts with the vision switch. Turn the switch off or remove that argument.",
@@ -90,6 +99,26 @@ pub fn build(s: &Settings, has_key: bool) -> Result<LaunchSpec, String> {
         }
         args.push(OsString::from("--vision"));
         args.push(OsString::from("dynamic"));
+    }
+    if s.idle_unload_min != 0 {
+        if extra_has_flag(&extra, "--idle-unload") {
+            return Err(pick(
+                "額外參數已有 --idle-unload，與「閒置自動卸載」衝突；請把該欄位設為 0 或刪除該參數",
+                "Extra args already has --idle-unload, which conflicts with the Idle unload field. Set the field to 0 or remove that argument.",
+            ));
+        }
+        args.push(OsString::from("--idle-unload"));
+        args.push(OsString::from((s.idle_unload_min * 60).to_string()));
+    }
+    if s.conversation_cache_gib != 0 {
+        if extra_has_flag(&extra, "--conversation-cache-mib") {
+            return Err(pick(
+                "額外參數已有 --conversation-cache-mib，與「對話快取」衝突；請把該欄位設為 0 或刪除該參數",
+                "Extra args already has --conversation-cache-mib, which conflicts with the Conversation cache field. Set the field to 0 or remove that argument.",
+            ));
+        }
+        args.push(OsString::from("--conversation-cache-mib"));
+        args.push(OsString::from((s.conversation_cache_gib * 1024).to_string()));
     }
     args.extend(extra.into_iter().map(OsString::from));
 
@@ -381,6 +410,59 @@ mod tests {
     }
 
     #[test]
+    fn memory_settings_add_their_flags() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            idle_unload_min: 15,
+            conversation_cache_gib: 8,
+            extra_args: "--verbose".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        let args = strs(&spec);
+        let idx = args.iter().position(|a| a == "--idle-unload").expect("應含 --idle-unload");
+        assert_eq!(args[idx + 1], "900");
+        let idx = args.iter().position(|a| a == "--conversation-cache-mib").expect("應含 --conversation-cache-mib");
+        assert_eq!(args[idx + 1], "8192");
+        assert_eq!(args.last().unwrap(), "--verbose");
+    }
+
+    #[test]
+    fn memory_settings_off_add_nothing() {
+        let s = Settings {
+            basalt_dir: r"D:\basalt".to_string(),
+            ..Default::default()
+        };
+        let spec = build(&s, false).unwrap();
+        assert!(!spec.args.iter().any(|a| a == "--idle-unload"));
+        assert!(!spec.args.iter().any(|a| a == "--conversation-cache-mib"));
+    }
+
+    #[test]
+    fn memory_settings_conflict_with_extra_args() {
+        for flag in ["--idle-unload", "--conversation-cache-mib"] {
+            for extra in [format!("{} 5", flag), format!("{}=5", flag)] {
+                let s = Settings {
+                    basalt_dir: r"D:\basalt".to_string(),
+                    idle_unload_min: if flag == "--idle-unload" { 15 } else { 0 },
+                    conversation_cache_gib: if flag == "--conversation-cache-mib" { 8 } else { 0 },
+                    extra_args: extra.clone(),
+                    ..Default::default()
+                };
+                let err = build(&s, false).unwrap_err();
+                assert!(err.contains(flag), "錯誤訊息應提到 {}：{}", flag, err);
+            }
+            // 設定為 0 時，同樣的 extra_args 沒問題。
+            let s = Settings {
+                basalt_dir: r"D:\basalt".to_string(),
+                extra_args: format!("{} 5", flag),
+                ..Default::default()
+            };
+            assert!(build(&s, false).is_ok(), "{} 設為 0 時應成功", flag);
+        }
+    }
+
+    #[test]
     fn vision_exe_in_extra_args_is_not_a_conflict() {
         let s = Settings {
             basalt_dir: r"D:\basalt".to_string(),
@@ -426,6 +508,16 @@ mod tests {
                 },
                 false,
                 "--vision",
+            ),
+            (
+                Settings {
+                    basalt_dir: r"D:\basalt".to_string(),
+                    idle_unload_min: 15,
+                    extra_args: "--idle-unload=5".to_string(),
+                    ..Default::default()
+                },
+                false,
+                "--idle-unload",
             ),
             (
                 Settings {

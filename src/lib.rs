@@ -17,6 +17,7 @@ pub mod logtail;
 pub mod net;
 pub mod news;
 pub mod models;
+pub mod modelopts;
 pub mod download;
 pub mod hashes;
 pub mod update;

@@ -1,15 +1,16 @@
 // Behaviour tests for ui/: loads the real page in jsdom with a fake backend, then clicks, types and sends
-// messages. Run: node tests/ui_behavior.js [7|8|9|10|11|12]  (7 = one window and log tab, 8 = also update/news banners,
+// messages. Run: node tests/ui_behavior.js [7|8|9|10|11|12|13|14]  (7 = one window and log tab, 8 = also update/news banners,
 // 9 = also the startup model and the model library, 10 = also deleting a model,
 // 11 = also version marks, updating a model and checking versions,
-// 12 = also the vision switch).
+// 12 = also the vision switch, 13 = also the idle-unload and conversation-cache numbers,
+// 14 = also the per-model options of a downloaded model).
 // Needs jsdom, which is not a project dependency: install it anywhere and point NODE_PATH at its
 // node_modules, for example  npm i --prefix %TEMP%\jsdom jsdom@26  then  set NODE_PATH=%TEMP%\jsdom\node_modules
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
 
-const stage = Number(process.argv[2] || 12);
+const stage = Number(process.argv[2] || 14);
 const ui = path.join(__dirname, "..", "ui");
 const read = (f) => fs.readFileSync(path.join(ui, f), "utf8");
 const VIEW = "http://127.0.0.1:18080/";
@@ -18,7 +19,8 @@ const DAY = 24 * 60 * 60 * 1000;
 
 const baseSettings = () => ({
   basalt_dir: "D:\\basalt\\old", config_file: "basalt_config.json", host: "127.0.0.1", port: 18080,
-  allowed_hosts: [], env: [], effort_end: false, vision: false, extra_args: "", close_stops_basalt: false,
+  allowed_hosts: [], env: [], effort_end: false, vision: false, idle_unload_min: 0, conversation_cache_gib: 0,
+  extra_args: "", close_stops_basalt: false,
   minimize_to_tray: false, language: "en", key_file: "k.txt", after_update: "python patch.py {dir}",
   startup_model: "",
 });
@@ -41,10 +43,21 @@ async function boot(overrides = {}) {
     progress: [{ state: "idle", step: "", percent: null, message: "" }],
     loadError: null,
     visionOn: false,
+    idleOn: 0,
+    cacheOn: 0,
     configModels: [
-      { alias: "qwen", file: "qwen.basalt", size: 3 * GB },
-      { alias: "llama", file: "llama.basalt", size: null },
+      { index: 0, alias: "qwen", file: "qwen.basalt", size: 3 * GB, max_context: null, kv: null, kv_default: "fp16" },
+      { index: 1, alias: "llama", file: "llama.basalt", size: null, max_context: null, kv: null, kv_default: null },
     ],
+    // What model_options reports; the tests that need other fields set backend.modelOptions.
+    modelOptions: () => ({
+      own: { max_context: null, kv: null, max_running: null },
+      inherited: { max_context: null, kv: null, max_running: null },
+      context_length: 262144,
+      kv_choices: ["fp16", "int8", "nvfp4"],
+      max_running_supported: true,
+      overridden: [],
+    }),
     library: {
       files: [
         { repo: "jesdga/Qwen", file: "q8.basalt", size: 5 * GB, state: "absent", part_bytes: 0, in_config: false },
@@ -72,7 +85,7 @@ async function boot(overrides = {}) {
     detect_tailscale: () => "NotInstalled",
     detect_basalt: () => [],
     list_configs: () => ["basalt_config.json"],
-    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, vision_on: backend.visionOn, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
+    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, vision_on: backend.visionOn, idle_unload_min: backend.idleOn, conversation_cache_gib: backend.cacheOn, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
     start: () => { backend.run = "Starting"; },
     stop: () => { backend.run = "Stopped"; },
     read_log: ({ previous }) => backend.log[previous],
@@ -90,6 +103,8 @@ async function boot(overrides = {}) {
       ? structuredClone(backend.checkResult)
       : [{ state: "checking", file: "qwen.basalt", done: 0, total: 3 * GB, message: "" }]; },
     delete_info: () => structuredClone(backend.deleteInfo),
+    model_options: () => structuredClone(backend.modelOptions()),
+    set_model_options: ({ index, file, options }) => { backend.savedOptions = { index, file, options }; },
     delete_model: ({ file }) => {
       const gone = backend.configModels.filter((m) => m.file === file);
       backend.configModels = backend.configModels.filter((m) => m.file !== file);
@@ -146,9 +161,11 @@ async function boot(overrides = {}) {
   const $ = (id) => w.document.getElementById(id);
   const click = async (id) => { $(id).click(); await flush(); };
   const setRun = async (name) => { backend.run = name; await advance(1000); };
+  // Click a JS-built element (the library rows have no ids) and wait for the calls it makes.
+  const clickBtn = async (el) => { el.click(); await flush(); };
   const count = (name) => calls.filter((c) => c.name === name).length;
   const intervals = () => [...timers.values()].map((t) => t.every).filter(Boolean);
-  return { w, $, click, setRun, advance, backend, calls, count, intervals };
+  return { w, $, click, clickBtn, setRun, advance, backend, calls, count, intervals };
 }
 
 const tests = [];
@@ -730,6 +747,156 @@ test(12, "no restart note while stopped", async () => {
   $("vision").click();
   await advance(1000);
   eq($("visionRestartNote").hidden, true, "no note while Basalt is stopped");
+});
+
+// ---- stage 13: the idle-unload and conversation-cache numbers ----
+
+test(13, "the memory numbers are loaded and saved as numbers", async () => {
+  const { w, $, advance, backend } = await boot({ settings: { ...baseSettings(), idle_unload_min: 15, conversation_cache_gib: 4 } });
+  eq($("idleUnload").value, "15", "idle unload filled from settings");
+  eq($("convCache").value, "4", "conversation cache filled from settings");
+  $("idleUnload").value = "30";
+  $("idleUnload").dispatchEvent(new w.Event("change"));
+  $("convCache").value = "8";
+  $("convCache").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  eq(backend.settings.idle_unload_min, 30, "saved as a number");
+  eq(backend.settings.conversation_cache_gib, 8, "saved as a number");
+});
+
+test(13, "both numbers stay usable while Basalt runs and say a restart is needed", async () => {
+  const { w, $, setRun, click } = await boot();
+  await setRun("Ready");
+  await click("tabBtnSettings"); // shown() checks hidden ancestors
+  ok(!$("idleUnload").disabled && !$("convCache").disabled, "both stay usable while Basalt runs");
+  ok(!shown($("memoryRestartNote")), "no note while both numbers match the running Basalt");
+  $("idleUnload").value = "7";
+  $("idleUnload").dispatchEvent(new w.Event("change"));
+  ok(shown($("memoryRestartNote")), "the note shows when the idle number differs");
+  $("convCache").value = "3";
+  $("convCache").dispatchEvent(new w.Event("change"));
+  $("idleUnload").value = "0";
+  $("idleUnload").dispatchEvent(new w.Event("change"));
+  ok(shown($("memoryRestartNote")), "the note stays while the cache number differs");
+  $("convCache").value = "0";
+  $("convCache").dispatchEvent(new w.Event("change"));
+  ok(!shown($("memoryRestartNote")), "the note hides again");
+});
+
+test(13, "a negative idle unload shows the message and is not saved", async () => {
+  const { w, $, advance, backend } = await boot();
+  $("idleUnload").value = "-1";
+  $("idleUnload").dispatchEvent(new w.Event("change"));
+  await advance(1000);
+  ok($("saveState").textContent.includes("whole number from 0 to 1440"), "the badMemory message: " + $("saveState").textContent);
+  ok($("saveState").classList.contains("error"), "as an error");
+  eq(backend.settings.idle_unload_min, 0, "not saved");
+});
+
+// ---- stage 14: per-model options ----
+
+const localOptionsBtn = ($, index = 0) => $("localModels").children[index].querySelector("button.optionsBtn");
+// Click a row button (the rows are JS-built and have no id) and wait for the calls it makes.
+const clickBtn = async (btn) => { btn.click(); await flush(); };
+// The <option> values of one select in the order they are drawn.
+const optValues = ($, id) => [...$(id).options].map((o) => o.value);
+// The label of a value option (not the "not set" one), as drawn.
+const optLabel = ($, id, value) => [...$(id).options].find((o) => o.value === value).textContent;
+
+const bootOptions = (modelOptions) => boot({ modelOptions: () => modelOptions });
+
+test(14, "a downloaded row shows its options with the default marks and an Options button", async () => {
+  const { $, setRun, clickBtn, count } = await boot();
+  const row = $("localModels").children[0];
+  const span = row.querySelector("span.libraryOptions");
+  ok(span, "the options span is there");
+  eq(span.textContent, "context 8,192 (default) \u00b7 KV fp16 (default)", "context default and KV default");
+  const btn = localOptionsBtn($);
+  ok(btn, "there is an options button");
+  eq(btn.textContent, "Options", "the button");
+  // It sits before the delete button and is no delete/update button.
+  const buttons = [...row.querySelectorAll("button")];
+  eq(buttons.map((b) => b.className), ["secondary libraryBtn optionsBtn", "secondary libraryBtn deleteBtn"], "options before delete");
+  ok(!btn.classList.contains("deleteBtn") && !btn.classList.contains("updateBtn"), "not a delete/update button");
+  await setRun("Ready");
+  ok(!btn.disabled, "the options button stays usable while Basalt is Ready");
+  ok(localOptionsBtn($).disabled === false, "same after the state redraw");
+  await clickBtn(localOptionsBtn($));
+  eq(count("model_options"), 1, "model_options called");
+});
+
+test(14, "the dialog lists the choices up to the limit and saves the picks", async () => {
+  const { $, clickBtn, click, count, backend } = await boot();
+  await clickBtn(localOptionsBtn($));
+  ok($("modelDialog").open, "dialog open");
+  eq($("optTitle").textContent, "Options for qwen", "title");
+  eq(optValues($, "optContext"), ["", "8192", "16384", "32768", "65536", "131072", "262144"], "context values up to the limit");
+  eq($("optContext").options[0].textContent, "Not set (8,192)", "the unset entry names the default");
+  eq(optLabel($, "optContext", "8192"), "8,192", "a value is formatted");
+  eq(optLabel($, "optContext", "262144"), "262,144", "a bigger value is formatted");
+  eq(optValues($, "optKv"), ["", "fp16", "int8", "nvfp4"], "the model's kv formats");
+  eq($("optKv").options[0].textContent, "Not set (fp16)", "the unset entry names the default");
+  eq(optValues($, "optRunning"), ["", "1", "2", "4", "8"], "running values");
+  eq($("optRunning").options[0].textContent, "Not set (1)", "running unset entry");
+  eq($("optContext").value, "", "nothing is set");
+  eq($("optKv").value, "", "nothing is set");
+  ok(!$("optContextRow").hidden && !$("optKvRow").hidden && !$("optRunningRow").hidden, "all rows shown");
+  ok(!shown($("optOverride")), "no override note");
+  ok(!shown($("optRestartNote")), "no restart note while stopped");
+  eq(count("set_model_options"), 0, "nothing before the answer");
+  $("optContext").value = "262144";
+  $("optKv").value = "int8";
+  await click("optSave");
+  eq(count("set_model_options"), 1, "saved");
+  eq(backend.savedOptions, { index: 0, file: "qwen.basalt", options: { max_context: 262144, kv: "int8", max_running: null } }, "arguments");
+  ok($("message").textContent === "Saved to the config file", "the message: " + $("message").textContent);
+  eq(count("config_models"), 2, "the config models were refreshed");
+  ok(!$("modelDialog").open, "closed");
+});
+
+test(14, "cancel saves nothing", async () => {
+  const { $, clickBtn, click, count, backend } = await boot();
+  await clickBtn(localOptionsBtn($));
+  $("optContext").value = "16384";
+  await click("optCancel");
+  ok(!$("modelDialog").open, "closed");
+  eq(count("set_model_options"), 0, "nothing sent");
+  ok(backend.savedOptions === undefined, "the fake backend did not save");
+});
+
+test(14, "unsupported fields are hidden and their own values go back unchanged", async () => {
+  const { $, clickBtn, click, count, backend } = await bootOptions({
+    own: { max_context: 65536, kv: "q4_0", max_running: 3 },
+    inherited: { max_context: 32768, kv: "fp8", max_running: 2 },
+    context_length: 131072,
+    kv_choices: [],
+    max_running_supported: false,
+    overridden: [],
+  });
+  await clickBtn(localOptionsBtn($));
+  ok(!shown($("optKvRow")) && !shown($("optRunningRow")), "kv and running rows hidden");
+  ok(!$("optContextRow").hidden, "context row shown");
+  eq(optValues($, "optContext"), ["", "8192", "16384", "32768", "65536", "131072"], "context values including the own one");
+  eq($("optContext").value, "65536", "the own value is selected");
+  eq($("optContext").options[0].textContent, "Not set (32,768)", "the unset entry names the inherited one");
+  await click("optSave");
+  eq(count("set_model_options"), 1, "saved");
+  eq(backend.savedOptions, { index: 0, file: "qwen.basalt", options: { max_context: 65536, kv: "q4_0", max_running: 3 } },
+    "the hidden rows keep their own values");
+});
+
+test(14, "the override warning names the flags", async () => {
+  const { $, clickBtn } = await bootOptions({
+    own: { max_context: null, kv: null, max_running: null },
+    inherited: { max_context: null, kv: null, max_running: null },
+    context_length: 262144,
+    kv_choices: ["fp16", "int8", "nvfp4"],
+    max_running_supported: true,
+    overridden: ["--kv", "--max-context"],
+  });
+  await clickBtn(localOptionsBtn($));
+  ok(shown($("optOverride")), "the warning shows");
+  eq($("optOverride").textContent, "--kv --max-context in the extra arguments overrides these values.", "the warning text");
 });
 
 (async () => {

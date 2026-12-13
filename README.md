@@ -16,7 +16,8 @@ environment variables to remember; connection settings, model downloads and mode
 - One-click start and stop, with checks for the problems that would make a start fail
 - Basalt's web page embedded in the window, with the API key filled in
 - Host, port, API key and Tailscale settings, saved automatically
-- Model library: download, update and delete models
+- Model library: download, update and delete models, and set each model's context length and KV format
+- Free VRAM when idle and keep conversations cached in RAM
 - Notices for new Basalt releases and new models from the author; one-click Basalt update
 - Traditional Chinese and English, minimises to the tray
 
@@ -54,6 +55,13 @@ It starts Basalt with `--vision dynamic`, which takes no VRAM at rest. It applie
 and a model file without a vision encoder will not load while it is on. If Basalt is running, restart it for the
 change to take effect.
 
+Under **Memory and VRAM** (both off at 0; they apply at the next start of Basalt):
+
+- **Idle unload (minutes)**: unload the model after this long without requests, which frees the VRAM. The next request
+  loads it again. Unloading also drops the conversations cached in RAM.
+- **Conversation cache (GB)**: RAM for keeping several conversations, so switching between agents or chats does not
+  make Basalt read a long prompt again.
+
 Rarely used options (environment variables, extra arguments) are under **Advanced**. On new installs closing the
 window keeps the launcher in the tray; the Window section can make closing stop Basalt and quit instead. However
 the launcher ends (even if it is killed), Basalt and its child processes end with it.
@@ -72,6 +80,10 @@ the launcher ends (even if it is killed), Basalt and its child processes end wit
   A model can have several hard-linked paths (common after the launcher updates Basalt); the confirmation lists them
   and all are deleted, which is what actually frees the space. Config files in other folders are not edited.
 - **Load on startup**: the config's first model by default, another model of your choice, or nothing.
+- **Options**: context length, KV format and requests at once, per model. Only the choices the model file supports are
+  listed, and **Not set** leaves Basalt's default (a context of 8,192). Saved to the Basalt config (backed up first)
+  and applied at the next start. A newly downloaded model has nothing set, so check this after downloading one. More
+  context, or more requests at once, takes more VRAM.
 
 Stop Basalt before updating or deleting a model.
 

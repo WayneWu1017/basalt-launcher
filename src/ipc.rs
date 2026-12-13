@@ -20,6 +20,7 @@ use basalt_launcher::{hashes, links};
 use basalt_launcher::keyfile;
 use basalt_launcher::logtail;
 use basalt_launcher::models;
+use basalt_launcher::modelopts;
 use basalt_launcher::net;
 use basalt_launcher::portcheck;
 use basalt_launcher::news::{self, Snapshot};
@@ -340,6 +341,8 @@ pub struct Status {
     models: Vec<ModelStatus>,
     effort_end_on: bool,
     vision_on: bool,
+    idle_unload_min: u32,
+    conversation_cache_gib: u32,
     patch_present: Option<bool>,
     view_url: String,
     load_error: Option<String>,
@@ -366,6 +369,8 @@ pub async fn status(state: State<'_, AppState>) -> Result<Status, String> {
             models,
             effort_end_on: s.effort_end,
             vision_on: s.vision,
+            idle_unload_min: s.idle_unload_min,
+            conversation_cache_gib: s.conversation_cache_gib,
             patch_present: patch::detect(std::path::Path::new(&s.basalt_dir)),
             view_url: view_url(&s),
             load_error: st.load_error.lock().unwrap().clone(),
@@ -1207,6 +1212,95 @@ pub async fn delete_model(state: State<'_, AppState>, file: String) -> Result<De
         drop(update);
         drop(download);
         Ok(Deleted { freed })
+    })
+    .await
+}
+
+// ---- 模型選項 ----
+
+/// 設定檔裡 models[] 第 `index` 個 entry：檔名要等於 `file`，index 也要對得上；
+/// 沒有就 Err。回 (設定檔路徑, entry)。
+fn find_config_entry(st: &AppState, index: usize, file: &str) -> Result<(PathBuf, models::ConfigModel), String> {
+    let s = st.load_settings()?;
+    let (config_path, _models_dir) = AppState::paths(&s);
+    let config_dir = config_path.parent().unwrap_or(Path::new(""));
+    let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+    match models::config_models(&text, config_dir).into_iter().find(|m| m.index == index && m.file == file) {
+        Some(entry) => Ok((config_path, entry)),
+        None => Err(pick("設定檔已變更，請重新整理後再試", "The config changed; refresh and try again")),
+    }
+}
+
+/// 模型選項對話框要的資訊：自己的與繼承的選項、context 長度、可用的 kv 格式、
+/// 支不支持 max-running、extra_args 裡已設的旗標。
+#[derive(Serialize)]
+pub struct ModelOptionsView {
+    own: modelopts::Options,
+    inherited: modelopts::Options,
+    context_length: Option<u64>,
+    kv_choices: Vec<String>,
+    max_running_supported: bool,
+    overridden: Vec<String>,
+}
+
+/// 讀取 models[] 第 `index` 個 entry（檔名要等於 `file`）的模型選項。
+#[tauri::command]
+pub async fn model_options(state: State<'_, AppState>, index: usize, file: String) -> Result<ModelOptionsView, String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let (_config_path, entry) = find_config_entry(&st, index, &file)?;
+        let s = st.load_settings()?;
+        let text = std::fs::read_to_string(AppState::paths(&s).0).unwrap_or_default();
+        let info = modelopts::read_model_info(&entry.path);
+        let (own, inherited) = modelopts::entry_options(&text, index).unwrap_or_default();
+        let arch = info.as_ref().and_then(|i| i.arch.as_deref()).unwrap_or("");
+        Ok(ModelOptionsView {
+            own,
+            inherited,
+            context_length: info.as_ref().and_then(|i| i.context_length),
+            kv_choices: modelopts::kv_choices(arch).iter().map(|s| s.to_string()).collect(),
+            max_running_supported: !arch.is_empty() && modelopts::supports_max_running(arch),
+            overridden: modelopts::overridden_flags(&s.extra_args),
+        })
+    })
+    .await
+}
+
+/// 把 models[] 第 `index` 個 entry（檔名要等於 `file`）的選項改成 `options` 並寫回設定檔。
+/// 下載／檢查／更新進行中就拒絕（Basalt 在跑不擋）。與目前相同就不寫檔。
+/// 整個過程持有 `download_progress` 與 `update_progress` 的 lock（順序同 `delete_model`）。
+#[tauri::command]
+pub async fn set_model_options(
+    state: State<'_, AppState>,
+    index: usize,
+    file: String,
+    options: modelopts::Options,
+) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        // 兩個 lock 一路拿到做完。
+        let download = st.download_progress.lock().unwrap();
+        if is_busy(&download.state) {
+            return Err(pick("下載或檢查進行中，無法修改模型選項", "A download or check is running; cannot change model options"));
+        }
+        let update = st.update_progress.lock().unwrap();
+        if update.as_ref().is_some_and(|p| p.state == "running") {
+            return Err(pick("更新進行中，無法修改模型選項", "An update is running; cannot change model options"));
+        }
+        let (config_path, entry) = find_config_entry(&st, index, &file)?;
+        let text = std::fs::read_to_string(&config_path).unwrap_or_default();
+        let info = modelopts::read_model_info(&entry.path);
+        let (own, _inherited) = modelopts::entry_options(&text, index).unwrap_or_default();
+        if options == own {
+            return Ok(());
+        }
+        modelopts::check_options(info.as_ref(), &own, &options)?;
+        let new_text = modelopts::set_entry_options(&text, index, &file, &options)?;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        models::save_config(&config_path, &new_text, stamp)?;
+        drop(update);
+        drop(download);
+        Ok(())
     })
     .await
 }

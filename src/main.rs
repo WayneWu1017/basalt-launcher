@@ -62,6 +62,8 @@ fn main() {
             ipc::check_versions,
             ipc::delete_info,
             ipc::delete_model,
+            ipc::model_options,
+            ipc::set_model_options,
         ])
         .setup(|app| {
             // The language and the minimise switch come from the saved settings, before anything is drawn.

@@ -64,6 +64,7 @@ window.I18N = (function () {
       "section.location": "位置",
       "section.connection": "連線",
       "section.modelBehaviour": "模型行為",
+      "section.memory": "記憶體與顯存",
       "section.window": "視窗",
       "section.advanced": "進階",
 
@@ -138,6 +139,12 @@ window.I18N = (function () {
       "hint.vision": "平常不占顯存，讀圖時才暫借。套用到設定檔裡的所有模型。",
       "hint.visionRestart": "重新啟動 Basalt 後才會生效",
 
+      // memory
+      "row.idleUnload": "閒置自動卸載（分鐘）",
+      "hint.idleUnload": "閒置這麼久就卸載模型、釋放顯存，下一個請求會自動載回。0 = 不卸載。卸載時 RAM 裡的對話快取也會清掉。",
+      "row.convCache": "對話快取（GB）",
+      "hint.convCache": "保留多段對話在 RAM，輪流使用時不必重讀長提示。0 = Basalt 預設。",
+
       // window
       "row.closeBehavior": "關閉視窗時",
       "closeBehavior.stop": "停止 Basalt 並結束啟動器",
@@ -171,6 +178,7 @@ window.I18N = (function () {
       "msg.saved": "已自動儲存",
       "msg.notSaved": "未儲存：{reason}",
       "msg.badPort": "未儲存：埠要是 1 到 65535 的整數",
+      "msg.badMemory": "未儲存：分鐘要填 0 到 1440 的整數，GB 要填 0 到 1024 的整數",
       "msg.savedKey": "已儲存 key",
       "msg.generatedKey": "已產生新的 key",
       "msg.copied": "已複製",
@@ -222,6 +230,17 @@ window.I18N = (function () {
       "msg.checkDone": "版本檢查完成",
       "msg.checkFailed": "檢查失敗：{message}",
       "msg.checkCancelled": "已取消版本檢查",
+      // per-model options
+      "btn.options": "設定",
+      "btn.save": "儲存",
+      "opt.title": "{alias} 的模型設定",
+      "opt.context": "context 長度",
+      "opt.kv": "KV 格式",
+      "opt.running": "同時處理請求",
+      "opt.unset": "不指定（{value}）",
+      "opt.defaultMark": "（預設）",
+      "opt.overridden": "「額外參數」裡的 {flags} 會蓋過這裡的值。",
+      "msg.optionsSaved": "已寫入設定檔",
     },
     en: {
       // window / header
@@ -282,6 +301,7 @@ window.I18N = (function () {
       "section.location": "Location",
       "section.connection": "Connection",
       "section.modelBehaviour": "Model behaviour",
+      "section.memory": "Memory and VRAM",
       "section.window": "Window",
       "section.advanced": "Advanced",
 
@@ -356,6 +376,12 @@ window.I18N = (function () {
       "hint.vision": "Takes no VRAM at rest and borrows some only while reading an image. Applies to every model in the config.",
       "hint.visionRestart": "Takes effect after restarting Basalt.",
 
+      // memory
+      "row.idleUnload": "Idle unload (minutes)",
+      "hint.idleUnload": "Unload the model after this long idle to free VRAM; the next request loads it again. 0 = never. Unloading also drops the conversations cached in RAM.",
+      "row.convCache": "Conversation cache (GB)",
+      "hint.convCache": "Keep several conversations in RAM so long prompts are not read again. 0 = Basalt's default.",
+
       // window
       "row.closeBehavior": "When the window is closed",
       "closeBehavior.stop": "Stop Basalt and quit the launcher",
@@ -389,6 +415,7 @@ window.I18N = (function () {
       "msg.saved": "Saved automatically",
       "msg.notSaved": "Not saved: {reason}",
       "msg.badPort": "Not saved: the port must be a whole number from 1 to 65535",
+      "msg.badMemory": "Not saved: minutes must be a whole number from 0 to 1440, GB from 0 to 1024",
       "msg.savedKey": "Key saved",
       "msg.generatedKey": "New key generated",
       "msg.copied": "Copied",
@@ -440,6 +467,17 @@ window.I18N = (function () {
       "msg.checkDone": "Version check finished",
       "msg.checkFailed": "Check failed: {message}",
       "msg.checkCancelled": "Version check cancelled",
+      // per-model options
+      "btn.options": "Options",
+      "btn.save": "Save",
+      "opt.title": "Options for {alias}",
+      "opt.context": "Context length",
+      "opt.kv": "KV format",
+      "opt.running": "Requests at once",
+      "opt.unset": "Not set ({value})",
+      "opt.defaultMark": " (default)",
+      "opt.overridden": "{flags} in the extra arguments overrides these values.",
+      "msg.optionsSaved": "Saved to the config file",
     },
   };
 

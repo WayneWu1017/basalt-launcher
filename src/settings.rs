@@ -36,6 +36,10 @@ pub struct Settings {
     /// 啟動時載入哪個模型（設定檔 `models[]` 的 alias，或 [`crate::models::LOAD_NOTHING`]）。
     /// 空字串代表照設定檔的順序（第一個）。
     pub startup_model: String,
+    /// Unload the model after this many idle minutes; 0 = never.
+    pub idle_unload_min: u32,
+    /// RAM for parked conversations in GiB; 0 = Basalt's default.
+    pub conversation_cache_gib: u32,
 }
 
 /// `%APPDATA%\basalt-launcher`
@@ -64,6 +68,8 @@ impl Default for Settings {
                 .join("api-key.txt")
                 .to_string_lossy()
                 .into_owned(),
+            idle_unload_min: 0,
+            conversation_cache_gib: 0,
         }
     }
 }
@@ -125,6 +131,18 @@ pub fn validate(s: &Settings) -> Vec<String> {
                 &format!("allowed_hosts entry contains a port: {}", entry),
             ));
         }
+    }
+    if s.idle_unload_min > 1440 {
+        problems.push(pick(
+            "idle_unload_min 不可超過 1440 分鐘",
+            "idle_unload_min cannot be more than 1440 minutes",
+        ));
+    }
+    if s.conversation_cache_gib > 1024 {
+        problems.push(pick(
+            "conversation_cache_gib 不可超過 1024 GiB",
+            "conversation_cache_gib cannot be more than 1024 GiB",
+        ));
     }
     problems
 }
@@ -215,6 +233,8 @@ mod tests {
         assert_eq!(s.extra_args, "");
         assert!(!s.close_stops_basalt);
         assert!(!s.vision);
+        assert_eq!(s.idle_unload_min, 0);
+        assert_eq!(s.conversation_cache_gib, 0);
         assert!(!s.key_file.is_empty());
     }
 
@@ -281,6 +301,8 @@ mod tests {
         assert_eq!(s.startup_model, "");
         assert!(!s.close_stops_basalt);
         assert!(!s.vision);
+        assert_eq!(s.idle_unload_min, 0);
+        assert_eq!(s.conversation_cache_gib, 0);
         cleanup(&dir);
     }
 
@@ -408,6 +430,22 @@ mod tests {
             assert!(err.contains(&path.display().to_string()), "錯誤應含路徑：{}", err);
         });
         cleanup(&dir);
+    }
+
+    #[test]
+    fn validate_limits_the_memory_settings() {
+        let s = Settings { idle_unload_min: 1441, ..Default::default() };
+        let problems = validate(&s);
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].contains("idle_unload_min"), "{:?}", problems);
+
+        let s = Settings { conversation_cache_gib: 1025, ..Default::default() };
+        let problems = validate(&s);
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].contains("conversation_cache_gib"), "{:?}", problems);
+
+        let s = Settings { idle_unload_min: 1440, conversation_cache_gib: 1024, ..Default::default() };
+        assert!(validate(&s).is_empty(), "{:?}", validate(&s));
     }
 
     #[test]

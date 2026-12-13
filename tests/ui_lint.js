@@ -144,7 +144,7 @@ const COMMANDS = new Set([
   "detect_basalt", "pick_folder", "list_configs", "ui_language",
   "read_log", "check_updates", "start_update", "update_status", "dismiss_news", "open_link",
   "config_models", "model_library", "start_download", "download_status", "cancel_download",
-  "delete_info", "delete_model", "check_versions",
+  "delete_info", "delete_model", "check_versions", "model_options", "set_model_options",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
   if (!COMMANDS.has(m[1])) errors.push("app.js calls an unknown command: " + m[1]);

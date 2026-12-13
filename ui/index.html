@@ -234,6 +234,30 @@
         </div>
       </section>
 
+      <!-- 記憶體與顯存 -->
+      <section class="section">
+        <h2 class="sectionTitle" data-i18n="section.memory">記憶體與顯存</h2>
+        <div class="row" title="">
+          <label class="rowLabel" for="idleUnload" data-i18n="row.idleUnload">閒置自動卸載（分鐘）</label>
+          <div class="rowBody">
+            <div class="controlRow">
+              <input id="idleUnload" class="mono port" type="number" min="0" max="1440" step="1">
+            </div>
+            <p class="hint" data-i18n="hint.idleUnload">閒置這麼久就卸載模型、釋放顯存，下一個請求會自動載回。0 = 不卸載。卸載時 RAM 裡的對話快取也會清掉。</p>
+          </div>
+        </div>
+        <div class="row" title="">
+          <label class="rowLabel" for="convCache" data-i18n="row.convCache">對話快取（GB）</label>
+          <div class="rowBody">
+            <div class="controlRow">
+              <input id="convCache" class="mono port" type="number" min="0" max="1024" step="1">
+            </div>
+            <p class="hint" data-i18n="hint.convCache">保留多段對話在 RAM，輪流使用時不必重讀長提示。0 = Basalt 預設。</p>
+            <p id="memoryRestartNote" class="hint" hidden data-i18n="hint.visionRestart">重新啟動 Basalt 後才會生效</p>
+          </div>
+        </div>
+      </section>
+
       <!-- 視窗 -->
       <section class="section">
         <h2 class="sectionTitle" data-i18n="section.window">視窗</h2>
@@ -375,6 +399,29 @@
       <div class="confirmButtons">
         <button id="confirmCancel" value="cancel" data-i18n="btn.cancel">取消</button>
         <button id="confirmOk" value="ok" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="modelDialog" class="confirmDialog modelDialog" aria-labelledby="optTitle">
+    <form method="dialog">
+      <h2 id="optTitle" class="confirmTitle"></h2>
+      <div id="optContextRow" class="optRow">
+        <label for="optContext" data-i18n="opt.context">context 長度</label>
+        <select id="optContext"></select>
+      </div>
+      <div id="optKvRow" class="optRow">
+        <label for="optKv" data-i18n="opt.kv">KV 格式</label>
+        <select id="optKv"></select>
+      </div>
+      <div id="optRunningRow" class="optRow">
+        <label for="optRunning" data-i18n="opt.running">同時處理請求</label>
+        <select id="optRunning"></select>
+      </div>
+      <p id="optOverride" class="hint" hidden></p>
+      <p id="optRestartNote" class="hint" hidden data-i18n="hint.visionRestart">重新啟動 Basalt 後才會生效</p>
+      <div class="confirmButtons">
+        <button id="optCancel" value="cancel" data-i18n="btn.cancel">取消</button>
+        <button id="optSave" value="save" class="primary" data-i18n="btn.save">儲存</button>
       </div>
     </form>
   </dialog>

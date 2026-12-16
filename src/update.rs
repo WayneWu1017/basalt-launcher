@@ -1212,4 +1212,34 @@ mod tests {
         assert!(old.join("notes.txt").is_file());
         cleanup(&root);
     }
+
+    #[test]
+    fn hook_that_patches_service_core_satisfies_effort_end() {
+        let root = temp_dir("install_hook_patches_core");
+        let old = root.join("old");
+        make_old_dir(&old, true);
+        let zip = make_release_zip(&root, "basalt-v9.9.9-windows-x64", false);
+        let mut release = test_release();
+        release.sha256 = super::sha256_file(&zip).unwrap();
+        let fetch = copy_fetch(&zip);
+        let patcher = root.join("service_core.py");
+        write(
+            &patcher,
+            "EFFORT_END = os.environ.get(\"BASALT_EFFORT_END\")\n# basalt-v9.9.9-windows-x64\n",
+        );
+        let after_update = format!(
+            r#"cmd /c copy /y "{}" "{{dir}}\serve\service_core.py""#,
+            patcher.display()
+        );
+        let req = super::InstallRequest {
+            old_dir: &old,
+            release: &release,
+            after_update: &after_update,
+            need_effort_end: true,
+        };
+        let new_dir = super::install(&req, &fetch, &no_step).unwrap();
+        assert_eq!(crate::patch::detect(&new_dir), Some(true));
+        assert!(new_dir.join("bin").join("basalt.exe").is_file());
+        cleanup(&root);
+    }
 }

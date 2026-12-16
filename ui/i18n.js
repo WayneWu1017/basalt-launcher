@@ -55,7 +55,7 @@ window.I18N = (function () {
       "badge.effortOff": "effort_end：關",
       "badge.patchApplied": "已套用 patch",
       "badge.patchMissing": "未套用 patch",
-      "badge.patchUnknown": "找不到 service.py",
+      "badge.patchUnknown": "找不到 service 檔案",
 
       // section titles
       "section.checks": "啟動前檢查",
@@ -292,7 +292,7 @@ window.I18N = (function () {
       "badge.effortOff": "effort_end: off",
       "badge.patchApplied": "Patch applied",
       "badge.patchMissing": "Patch not applied",
-      "badge.patchUnknown": "service.py not found",
+      "badge.patchUnknown": "service file not found",
 
       // section titles
       "section.checks": "Pre-flight checks",

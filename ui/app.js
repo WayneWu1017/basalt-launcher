@@ -21,7 +21,9 @@ const state = {
   logTimer: null,           // while the log tab is open, refreshes the tail every second
   logPrevious: false,       // show the log of the previous run instead of this one
   logReadPending: false,
-  frameUrl: "",             // src last assigned to #basaltFrame; reassigning it would reload the page
+  viewUrl: "",              // address of the running Basalt page, "" while there is none
+  viewSent: "",             // what basalt_view was last told, so the same is not sent twice
+  viewBusy: false,          // a basalt_view call is on its way
   lastFindings: [],    // last check results, so a language change can redraw them
   lastTailscale: undefined,  // last detect_tailscale result, so a language change can redraw its line
   updating: false,      // an update is running: the form and the update buttons stay locked
@@ -124,7 +126,7 @@ function renderStatus(status) {
   } else if (name === "Failed" && previousName !== "Failed") {
     showTab("Settings");
   }
-  renderFrame(status);
+  renderView(status);
 
   // badges
   const effortBadge = byId("effortBadge");
@@ -152,58 +154,51 @@ function renderStatus(status) {
   renderMemoryNote();
 }
 
-// ---- embedded Basalt page ----
+// ---- the Basalt page ----
 
-// The frame embeds the Basalt web page. Its src is assigned only when it changes: assigning the
-// same src again would reload the page and throw away its session.
-function renderFrame(status) {
-  const frame = byId("basaltFrame");
-  const placeholder = byId("framePlaceholder");
+// The Basalt page is a child webview that Rust lays over #basaltBox. Nothing in this page can cover
+// it, so it is hidden whenever something else must be seen there.
+function renderView(status) {
   const name = stateNameOf(status);
-  if (name === "Ready") {
-    const url = status.view_url || "";
-    if (url !== state.frameUrl) {
-      state.frameUrl = url;
-      if (url === "") frame.removeAttribute("src");
-      else frame.setAttribute("src", url);
-    }
-    frame.hidden = false;
-    placeholder.hidden = true;
-    return;
+  state.viewUrl = name === "Ready" ? status.view_url || "" : "";
+  const placeholder = byId("framePlaceholder");
+  placeholder.hidden = state.viewUrl !== "";
+  if (!placeholder.hidden) {
+    placeholder.textContent = t(
+      name === "Starting" ? "placeholder.starting"
+        : name === "Failed" ? "placeholder.failed"
+          : "placeholder.notStarted");
   }
-  frame.hidden = true;
-  frame.removeAttribute("src");
-  state.frameUrl = "";
-  placeholder.hidden = false;
-  placeholder.textContent = t(
-    name === "Starting" ? "placeholder.starting"
-      : name === "Failed" ? "placeholder.failed"
-        : "placeholder.notStarted");
+  syncView();
 }
 
-// Key handshake (security): the embedded page asks for the API key; only the exact frame window
-// asking from the exact view origin gets it, and only back to that origin (never "*").
-async function handleFrameMessage(event) {
-  const frame = byId("basaltFrame");
-  if (!frame || frame.hidden || state.frameUrl === "") return;
-  let expectedOrigin;
-  try {
-    expectedOrigin = new URL(state.frameUrl).origin;
-  } catch (e) {
-    return;
+// Where the page goes, in physical pixels; null while there is no page.
+function viewPlace() {
+  if (state.viewUrl === "") return null;
+  const box = byId("basaltBox").getBoundingClientRect();
+  const scale = window.devicePixelRatio || 1;
+  const x = Math.round(box.left * scale);
+  const y = Math.round(box.top * scale);
+  const width = Math.round(box.right * scale) - x;
+  const height = Math.round(box.bottom * scale) - y;
+  const visible = state.activeTab === "Basalt" && !document.querySelector("dialog[open]") && width > 0 && height > 0;
+  return { x, y, width, height, visible };
+}
+
+// One call at a time, so two never create the webview at once; the running one sends whatever is
+// newest when it returns. A failed call is sent again by the next status poll.
+async function syncView() {
+  if (state.viewBusy) return;
+  state.viewBusy = true;
+  for (;;) {
+    const view = viewPlace();
+    const wanted = JSON.stringify([state.viewUrl, view]);
+    if (wanted === state.viewSent) break;
+    const res = await call("basalt_view", { view });
+    state.viewSent = res.ok ? wanted : "";
+    if (!res.ok) break;
   }
-  if (event.source !== frame.contentWindow) return;
-  if (event.origin !== expectedOrigin) return;
-  const data = event.data;
-  if (!data || data.type !== "basalt-launcher:need-key") return;
-  try {
-    const key = await invoke("reveal_key");
-    if (typeof key === "string" && key !== "") {
-      frame.contentWindow.postMessage({ type: "basalt-launcher:key", key }, event.origin);
-    }
-  } catch (e) {
-    // No key (or it is rejected): the embedded page keeps working without one.
-  }
+  state.viewBusy = false;
 }
 
 // ---- tabs ----
@@ -231,6 +226,7 @@ function showTab(name) {
   } else {
     stopLog();
   }
+  syncView();
 }
 
 function renderFailure(status) {
@@ -1718,7 +1714,12 @@ function wireEvents() {
     state.logPrevious = byId("logPrevious").checked;
     readLog();
   });
-  window.addEventListener("message", handleFrameMessage);
+  // The Basalt page is not part of this document: tell Rust whenever its box or what is over it changes.
+  window.addEventListener("resize", syncView);
+  new window.ResizeObserver(syncView).observe(byId("basaltBox"));
+  for (const dialog of document.querySelectorAll("dialog")) {
+    new MutationObserver(syncView).observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  }
   byId("addEnvBtn").addEventListener("click", () => {
     addEnvRow("", "");
     scheduleChecks();

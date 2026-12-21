@@ -144,7 +144,7 @@ const COMMANDS = new Set([
   "detect_basalt", "pick_folder", "list_configs", "ui_language",
   "read_log", "check_updates", "start_update", "update_status", "dismiss_news", "open_link",
   "config_models", "model_library", "start_download", "download_status", "cancel_download",
-  "delete_info", "delete_model", "check_versions", "model_options", "set_model_options",
+  "delete_info", "delete_model", "check_versions", "model_options", "set_model_options", "basalt_view",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
   if (!COMMANDS.has(m[1])) errors.push("app.js calls an unknown command: " + m[1]);
@@ -161,7 +161,7 @@ for (const m of js.matchAll(/(?:getElementById|byId)\(\s*['"]([^'"]+)['"]/g)) {
 const REQUIRED = [
   "statusDot", "statusText", "toggleBtn", "viewUrl", "effortBadge", "patchBadge", "message",
   "tabBtnBasalt", "tabBtnSettings", "tabBtnLog", "tabBasalt", "tabSettings", "tabLog",
-  "basaltFrame", "framePlaceholder", "logView", "logPrevious", "afterUpdate",
+  "basaltBox", "framePlaceholder", "logView", "logPrevious", "afterUpdate",
   "checksList", "failurePanel", "failureCode", "failureLines", "modelsSection", "modelsBody",
   "basaltDir", "browseDirBtn", "detectDirBtn", "dirStatus", "dirCandidates", "configFile", "configSelect",
   "hostSelect", "hostCustom", "hostHint", "port", "portList", "allowedHosts", "envRows", "addEnvBtn",

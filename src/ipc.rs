@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewBuilder, WebviewUrl};
 
-use basalt_launcher::app::{base_url, view_url};
+use basalt_launcher::app::{base_url, key_init_script, may_navigate, view_url};
 use basalt_launcher::checks::{self, Finding};
 use basalt_launcher::download;
 use basalt_launcher::health::{self, ModelStatus};
@@ -34,6 +34,9 @@ use basalt_launcher::{command, discover};
 /// How long to wait for /health before giving up on a start. `--lazy` is ready in about two seconds;
 /// without it Basalt may prepare the first model before it answers.
 const READY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// 顯示 Basalt 網頁的子 WebView。capability 只給 `control` WebView 權限，它沒有任何指令可用。
+const VIEW_LABEL: &str = "basalt";
 
 /// 讀 log 尾巴時最多讀這麼多 bytes。
 const LOG_TAIL_BYTES: u64 = 200 * 1024;
@@ -71,6 +74,8 @@ pub struct AppState {
     download_progress: Arc<Mutex<DownloadProgress>>,
     /// Set by `cancel_download`; the download thread stops at the next chunk boundary.
     download_cancel: Arc<AtomicBool>,
+    /// The address the Basalt child webview was created for; its key script is bound to it.
+    view_made_for: Arc<Mutex<Option<String>>>,
 }
 
 pub struct TrayParts {
@@ -94,6 +99,7 @@ impl AppState {
             load_error: Arc::new(Mutex::new(None)),
             download_progress: Arc::new(Mutex::new(DownloadProgress::idle())),
             download_cancel: Arc::new(AtomicBool::new(false)),
+            view_made_for: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -106,6 +112,15 @@ impl AppState {
         let config_path = Path::new(&s.basalt_dir).join(&s.config_file);
         let models_dir = config_path.parent().unwrap_or(Path::new("")).join("models");
         (config_path, models_dir)
+    }
+
+    /// While something runs, the settings it was started with, not whatever the file says now.
+    fn settings_of_run(&self, run: &RunState) -> Result<Settings, String> {
+        let snapshot = if *run == RunState::Stopped { None } else { self.started_with.lock().unwrap().clone() };
+        match snapshot {
+            Some(s) => Ok(s),
+            None => self.load_settings(),
+        }
     }
 
     fn key(&self, s: &Settings) -> Option<String> {
@@ -149,7 +164,7 @@ pub fn apply_settings(app: &AppHandle, st: &AppState, s: &Settings) {
         let _ = parts.quit.set_text(pick("結束（並停止 Basalt）", "Quit (and stop Basalt)"));
         let _ = parts.icon.set_tooltip(Some(pick("Basalt 啟動器", "Basalt Launcher")));
     }
-    if let Some(w) = app.get_webview_window("control") {
+    if let Some(w) = app.get_window("control") {
         let _ = w.set_title(&pick("Basalt 啟動器", "Basalt Launcher"));
     }
 }
@@ -353,12 +368,7 @@ pub async fn status(state: State<'_, AppState>) -> Result<Status, String> {
     let st = state.inner().clone();
     blocking(move || {
         let run = st.supervisor.state();
-        // While something runs, describe what was started, not whatever the file says now.
-        let snapshot = if run == RunState::Stopped { None } else { st.started_with.lock().unwrap().clone() };
-        let s = match snapshot {
-            Some(s) => s,
-            None => st.load_settings()?,
-        };
+        let s = st.settings_of_run(&run)?;
         let models = if run == RunState::Ready {
             health::fetch_models(&base_url(&s), st.key(&s).as_deref()).unwrap_or_default()
         } else {
@@ -377,6 +387,69 @@ pub async fn status(state: State<'_, AppState>) -> Result<Status, String> {
         })
     })
     .await
+}
+
+/// Where the Basalt page goes in the control window, in physical pixels.
+#[derive(Deserialize)]
+pub struct ViewPlace {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    visible: bool,
+}
+
+/// The Basalt page is a child webview laid over the control window, not an iframe: Basalt 0.9 and later
+/// refuse to be framed by another origin (`frame-ancestors`). `None` closes it. The page only says where
+/// it goes; the address and the key are decided here.
+#[tauri::command]
+pub async fn basalt_view(app: AppHandle, state: State<'_, AppState>, view: Option<ViewPlace>) -> Result<(), String> {
+    let fail = |e: tauri::Error| format!("{}{e}", pick("無法顯示 Basalt 頁面：", "Cannot show the Basalt page: "));
+    let existing = app.get_webview(VIEW_LABEL);
+    let Some(place) = view else {
+        return match existing {
+            Some(webview) => webview.close().map_err(fail),
+            None => Ok(()),
+        };
+    };
+    if !place.visible {
+        return match existing {
+            Some(webview) => webview.hide().map_err(fail),
+            None => Ok(()),
+        };
+    }
+    let st = state.inner().clone();
+    let (url, key) = blocking(move || {
+        let s = st.settings_of_run(&st.supervisor.state())?;
+        Ok((view_url(&s), st.key(&s)))
+    })
+    .await?;
+    let position = PhysicalPosition::new(place.x, place.y);
+    let size = PhysicalSize::new(place.width, place.height);
+    let made_for = state.view_made_for.lock().unwrap().clone();
+    if let Some(webview) = existing {
+        if made_for.as_deref() == Some(url.as_str()) {
+            webview.set_position(position).map_err(fail)?;
+            webview.set_size(size).map_err(fail)?;
+            return webview.show().map_err(fail);
+        }
+        webview.close().map_err(fail)?;
+    }
+    let address = url.parse().map_err(|e| format!("{}{e}", pick("網址無效：", "Invalid address: ")))?;
+    let allowed = url.clone();
+    let mut builder = WebviewBuilder::new(VIEW_LABEL, WebviewUrl::External(address))
+        // Files dropped on Basalt's chat page must reach the page.
+        .disable_drag_drop_handler()
+        .on_navigation(move |to| may_navigate(&allowed, to.as_str()));
+    if let Some(key) = key {
+        builder = builder.initialization_script(key_init_script(&url, &key));
+    }
+    let window = app
+        .get_window("control")
+        .ok_or_else(|| pick("找不到控制視窗", "The control window is gone"))?;
+    window.add_child(builder, position, size).map_err(fail)?;
+    *state.view_made_for.lock().unwrap() = Some(url);
+    Ok(())
 }
 
 /// Places worth looking at for a Basalt folder: next to the launcher, the user's usual folders, and the
@@ -448,7 +521,7 @@ fn unquote(s: &str) -> &str {
 
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle, start: String) -> Result<Option<String>, String> {
-    let owner = app.get_webview_window("control");
+    let owner = app.get_window("control");
     blocking(move || {
         let mut dialog = rfd::FileDialog::new().set_title(pick("選擇 Basalt 資料夾", "Choose the Basalt folder"));
         let start = unquote(&start);

@@ -5,14 +5,13 @@ mod ipc;
 
 use std::sync::atomic::Ordering;
 
-use basalt_launcher::app::frame_key_script;
 use basalt_launcher::i18n::pick;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 fn show_control(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("control") {
+    if let Some(w) = app.get_window("control") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -64,6 +63,7 @@ fn main() {
             ipc::delete_model,
             ipc::model_options,
             ipc::set_model_options,
+            ipc::basalt_view,
         ])
         .setup(|app| {
             // The language and the minimise switch come from the saved settings, before anything is drawn.
@@ -75,7 +75,6 @@ fn main() {
 
             WebviewWindowBuilder::new(app, "control", WebviewUrl::App("index.html".into()))
                 .title(pick("Basalt 啟動器", "Basalt Launcher"))
-                .initialization_script_for_all_frames(frame_key_script())
                 .disable_drag_drop_handler()
                 .inner_size(1200.0, 900.0)
                 .min_inner_size(520.0, 480.0)

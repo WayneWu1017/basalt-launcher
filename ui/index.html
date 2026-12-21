@@ -66,8 +66,8 @@
   <main class="page">
     <!-- Basalt 頁面（內嵌） -->
     <section id="tabBasalt" class="tabPane tabBasaltPane" hidden>
-      <div class="frameBox">
-        <iframe id="basaltFrame" class="frame" allow="clipboard-read; clipboard-write" hidden></iframe>
+      <!-- Basalt 的網頁是疊在這個框上的子 WebView（見 app.js 的 syncView） -->
+      <div id="basaltBox" class="frameBox">
         <p id="framePlaceholder" class="framePlaceholder" data-i18n="placeholder.notStarted">尚未啟動</p>
       </div>
     </section>

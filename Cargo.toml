@@ -1,6 +1,6 @@
 [package]
 name = "basalt-launcher"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 default-run = "basalt-launcher"
 description = "Unofficial Windows launcher for the Basalt local LLM server"
@@ -40,7 +40,7 @@ path = "tests/supervisor.rs"
 required-features = ["test-helpers"]
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "unstable"] }  # unstable: Window::add_child
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 getrandom = "0.4.4"

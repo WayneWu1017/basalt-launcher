@@ -14,7 +14,6 @@ const stage = Number(process.argv[2] || 14);
 const ui = path.join(__dirname, "..", "ui");
 const read = (f) => fs.readFileSync(path.join(ui, f), "utf8");
 const VIEW = "http://127.0.0.1:18080/";
-const ORIGIN = "http://127.0.0.1:18080";
 const DAY = 24 * 60 * 60 * 1000;
 
 const baseSettings = () => ({
@@ -105,6 +104,7 @@ async function boot(overrides = {}) {
     delete_info: () => structuredClone(backend.deleteInfo),
     model_options: () => structuredClone(backend.modelOptions()),
     set_model_options: ({ index, file, options }) => { backend.savedOptions = { index, file, options }; },
+    basalt_view: () => (backend.viewAnswer ? backend.viewAnswer() : undefined),
     delete_model: ({ file }) => {
       const gone = backend.configModels.filter((m) => m.file === file);
       backend.configModels = backend.configModels.filter((m) => m.file !== file);
@@ -154,6 +154,16 @@ async function boot(overrides = {}) {
     if (button) { e.preventDefault(); button.closest("dialog").close(button.value); }
   });
   w.confirm = () => { throw new Error("window.confirm must not be used"); };
+  // jsdom lays nothing out: the box for the Basalt page gets a size, none while its tab is hidden.
+  backend.box = { left: 0, top: 138.5, width: 1200, height: 761.5 };
+  Object.defineProperty(w, "devicePixelRatio", { value: 1, writable: true });
+  const box = w.document.querySelector(".frameBox");
+  box.getBoundingClientRect = () => {
+    const b = box.closest("[hidden]") ? { left: 0, top: 0, width: 0, height: 0 } : backend.box;
+    return { ...b, right: b.left + b.width, bottom: b.top + b.height };
+  };
+  const resizeObservers = [];
+  w.ResizeObserver = class { constructor(fn) { resizeObservers.push(fn); } observe() {} };
 
   w.eval(read("i18n.js"));
   w.eval(read("app.js"));
@@ -165,7 +175,9 @@ async function boot(overrides = {}) {
   const clickBtn = async (el) => { el.click(); await flush(); };
   const count = (name) => calls.filter((c) => c.name === name).length;
   const intervals = () => [...timers.values()].map((t) => t.every).filter(Boolean);
-  return { w, $, click, clickBtn, setRun, advance, backend, calls, count, intervals };
+  const views = () => calls.filter((c) => c.name === "basalt_view").map((c) => c.args.view);
+  const boxResized = async () => { resizeObservers.forEach((fn) => fn([])); await flush(); };
+  return { w, $, click, clickBtn, setRun, advance, backend, calls, count, intervals, views, boxResized };
 }
 
 const tests = [];
@@ -216,51 +228,83 @@ test(7, "the log tab shows the log, follows it, and can show the previous run", 
   eq(count("read_log"), before, "reading stops after leaving the tab");
 });
 
-test(7, "ready embeds Basalt once and switches to it only on the change", async () => {
-  const { w, $, click, setRun } = await boot();
-  ok($("basaltFrame").hidden && !$("basaltFrame").getAttribute("src"), "no frame while stopped");
+// The Basalt page is a native child webview that Rust lays over .frameBox; the page only says where.
+const SHOWN = { x: 0, y: 139, width: 1200, height: 761, visible: true };
+const last = (list) => list[list.length - 1];
+
+test(7, "ready places Basalt over its box once and switches to it only on the change", async () => {
+  const { $, click, setRun, views } = await boot();
+  ok(views().every((v) => v === null), "no view while stopped: " + JSON.stringify(views()));
   await setRun("Ready");
   only($, "tabBasalt");
-  eq($("basaltFrame").getAttribute("src"), VIEW, "frame src");
-  ok(!$("basaltFrame").hidden, "frame shown");
+  eq(last(views()), SHOWN, "placed over the box");
   ok($("framePlaceholder").hidden, "placeholder hidden");
-  eq($("basaltFrame").getAttribute("allow"), "clipboard-read; clipboard-write", "clipboard allowed");
-  let writes = 0;
-  new w.MutationObserver((m) => { writes += m.length; }).observe($("basaltFrame"), { attributes: true, attributeFilter: ["src"] });
+  const sent = views().length;
+  await setRun("Ready");
+  await setRun("Ready");
+  eq(views().length, sent, "nothing is sent while nothing changes");
   await click("tabBtnSettings");
   await setRun("Ready");
   only($, "tabSettings");
-  eq(writes, 0, "src must not be assigned again (that would reload the page)");
+  eq(views().length, sent + 1, "one call to hide it");
+  eq(last(views()).visible, false, "hidden on another tab");
+  await click("tabBtnBasalt");
+  eq(last(views()), SHOWN, "back with the tab");
 });
 
-test(7, "stopping removes the page; failing goes to the settings tab", async () => {
-  const { $, click, setRun } = await boot();
+test(7, "stopping closes the Basalt view; failing goes to the settings tab", async () => {
+  const { $, click, setRun, views } = await boot();
   await setRun("Ready");
   await setRun("Stopped");
-  ok($("basaltFrame").hidden && !$("basaltFrame").getAttribute("src"), "frame removed");
+  eq(last(views()), null, "view closed");
   await click("tabBtnBasalt");
   ok(shown($("framePlaceholder")) && $("framePlaceholder").textContent.trim() !== "", "placeholder text");
+  eq(last(views()), null, "opening the tab does not bring it back");
   await setRun("Failed");
   only($, "tabSettings");
   ok(shown($("failurePanel")), "failure panel visible");
 });
 
-test(7, "the key goes only to the embedded Basalt page", async () => {
-  const { w, $, setRun, count } = await boot();
+test(7, "the view follows the box, in physical pixels", async () => {
+  const { w, setRun, views, backend, boxResized } = await boot();
   await setRun("Ready");
-  const frameWindow = $("basaltFrame").contentWindow;
-  const posted = [];
-  frameWindow.postMessage = (data, origin) => posted.push([data, origin]);
-  const ask = async (origin, source, type = "basalt-launcher:need-key") => {
-    w.dispatchEvent(new w.MessageEvent("message", { data: { type }, origin, source }));
-    await flush();
-  };
-  await ask("http://evil.test", frameWindow);
-  await ask(ORIGIN, w);
-  await ask(ORIGIN, frameWindow, "something-else");
-  eq(count("reveal_key"), 0, "no key lookup for a wrong origin, source or type");
-  await ask(ORIGIN, frameWindow);
-  eq(posted, [[{ type: "basalt-launcher:key", key: "secret-key" }, ORIGIN]], "key posted to the exact origin");
+  backend.box = { left: 0, top: 200, width: 800, height: 400 };
+  await boxResized();
+  eq(last(views()), { x: 0, y: 200, width: 800, height: 400, visible: true }, "after the box changed");
+  w.devicePixelRatio = 1.5;
+  w.dispatchEvent(new w.Event("resize"));
+  await flush();
+  eq(last(views()), { x: 0, y: 300, width: 1200, height: 600, visible: true }, "scaled display");
+});
+
+test(7, "an open dialog hides the view, which nothing in the page can cover", async () => {
+  const { $, setRun, views } = await boot();
+  await setRun("Ready");
+  $("confirmDialog").showModal();
+  await flush();
+  eq(last(views()).visible, false, "hidden under the dialog");
+  $("confirmDialog").close("cancel");
+  await flush();
+  eq(last(views()), SHOWN, "back after the dialog");
+});
+
+test(7, "view calls go one at a time and a failed one is retried", async () => {
+  const { $, setRun, advance, backend, views, boxResized } = await boot();
+  let release;
+  backend.viewAnswer = () => new Promise((resolve) => { release = resolve; });
+  const before = views().length;
+  await setRun("Ready");
+  backend.box = { left: 0, top: 200, width: 800, height: 400 };
+  await boxResized();
+  eq(views().length, before + 1, "the second call waits for the first");
+  backend.viewAnswer = () => Promise.reject("no webview");
+  release();
+  await flush();
+  ok(views().length >= before + 2, "then the newer place is sent");
+  ok($("message").textContent.includes("no webview") && $("message").classList.contains("error"), "the failure shows");
+  backend.viewAnswer = null;
+  await advance(1000);
+  eq(last(views()), { x: 0, y: 200, width: 800, height: 400, visible: true }, "retried by the next poll");
 });
 
 test(7, "the after-update command is loaded and saved", async () => {

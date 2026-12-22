@@ -13,8 +13,9 @@ use crate::news;
 
 /// 設定檔 `models[]` 的一項。`path` 是解析後的完整路徑（相對路徑以設定檔資料夾為基準），
 /// 只給後端用、不序列化；`size` 是檔案大小，檔案不存在為 `None`。`index` 是它在 models[]
-/// 裡的位置（跳過的 entry 也計入）；`max_context`／`kv` 是有效值（自己的，沒有就用頂層
-/// `engine` 的）；`kv_default` 是這個模型架構的第一個 [`modelopts::kv_choices`]，架構未知為 `None`。
+/// 裡的位置（跳過的 entry 也計入）；`max_context`／`kv`／`max_running` 是有效值（自己的，沒有就用頂層
+/// `engine` 的）；`kv_default` 是這個模型架構的第一個 [`modelopts::kv_choices`]，架構未知為 `None`；
+/// `max_running_supported` 是這個模型的架構支不支持平行槽位（[`modelopts::supports_max_running`]）。
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ConfigModel {
     pub index: usize,
@@ -25,6 +26,8 @@ pub struct ConfigModel {
     pub size: Option<u64>,
     pub max_context: Option<u64>,
     pub kv: Option<String>,
+    pub max_running: Option<u32>,
+    pub max_running_supported: bool,
     pub kv_default: Option<String>,
 }
 
@@ -59,11 +62,11 @@ pub fn config_models(config_json: &str, config_dir: &Path) -> Vec<ConfigModel> {
         let (own, engine) = modelopts::entry_options(config_json, index).unwrap_or_default();
         let max_context = own.max_context.or(engine.max_context);
         let kv = own.kv.or(engine.kv);
-        let kv_default = modelopts::read_model_info(&path)
-            .and_then(|i| i.arch)
-            .as_deref()
-            .and_then(|arch| modelopts::kv_choices(arch).first().copied())
-            .map(String::from);
+        let max_running = own.max_running.or(engine.max_running);
+        let info = modelopts::read_model_info(&path);
+        let arch = info.as_ref().and_then(|i| i.arch.as_deref());
+        let kv_default = arch.and_then(|arch| modelopts::kv_choices(arch).first().copied()).map(String::from);
+        let max_running_supported = arch.is_some_and(modelopts::supports_max_running);
         models.push(ConfigModel {
             index,
             alias: alias.to_string(),
@@ -72,6 +75,8 @@ pub fn config_models(config_json: &str, config_dir: &Path) -> Vec<ConfigModel> {
             size,
             max_context,
             kv,
+            max_running,
+            max_running_supported,
             kv_default,
         });
     }
@@ -244,12 +249,13 @@ fn entry_file(entry: &Value) -> String {
 /// 從既有 entry 複製到新 entry 的欄位（有才複製，其他欄位不複製）。
 const COPY_FIELDS: [&str; 3] = ["gpu", "kv", "max-context"];
 
-/// 在 models[] 加一筆。已有任何 entry 的檔名等於 `file` → Ok(None)。
+/// 在 models[] 加一筆。已有任何 entry 的檔名等於 `file` → Ok(None)（不動那個 entry）。
 /// alias = file 去掉 ".basalt"，撞名就加 "-2"、"-3"…；model = "models/<file>"。
 /// 從第一個「檔名在 same_repo_files 裡」的既有 entry 複製 "gpu"、"kv"、"max-context"（有才複製，
-/// 其他欄位不複製）。回傳 pretty JSON（2 空格，結尾換行），既有 key 順序保持不變。
+/// 其他欄位不複製）。`max_context` 是 Some 時覆蓋（沒有就加上）"max-context"，從同 repo 複製來的
+/// 也被蓋掉；None 維持原行為。回傳 pretty JSON（2 空格，結尾換行），既有 key 順序保持不變。
 /// 不是物件或沒有 models 陣列 → Err。
-pub fn add_to_config(config_json: &str, file: &str, same_repo_files: &[String]) -> Result<Option<String>, String> {
+pub fn add_to_config(config_json: &str, file: &str, same_repo_files: &[String], max_context: Option<u64>) -> Result<Option<String>, String> {
     let bad = || {
         pick(
             "設定檔格式不良：需要物件與 models 陣列",
@@ -293,6 +299,10 @@ pub fn add_to_config(config_json: &str, file: &str, same_repo_files: &[String]) 
                 entry.insert(field.into(), value.clone());
             }
         }
+    }
+    // 下載時選的 context：蓋過從同 repo 複製來的值。
+    if let Some(value) = max_context {
+        entry.insert("max-context".into(), Value::Number(value.into()));
     }
     obj.get_mut("models")
         .and_then(|m| m.as_array_mut())
@@ -415,6 +425,8 @@ mod tests {
             size: None,
             max_context: None,
             kv: None,
+            max_running: None,
+            max_running_supported: false,
             kv_default: None,
         }
     }
@@ -479,6 +491,66 @@ mod tests {
         assert_eq!(models[1].index, 2);
         assert_eq!(models[1].max_context, Some(4096));
         assert_eq!(models[1].kv.as_deref(), Some("int8"));
+        assert_eq!(models[1].max_running, None);
+    }
+
+    /// 建一個假的 `.basalt` 檔，`meta` 只給 `gguf_kv`（和 `modelopts` 的測試同一個格式）。
+    fn fake_basalt(dir: &Path, name: &str, gguf: &str) -> PathBuf {
+        let meta = format!(r#"{{"gguf_kv":{gguf}}}"#);
+        const HEADER_LEN: usize = 64;
+        const ENTRY_LEN: usize = 128;
+        const NAME_LEN: usize = 64;
+        let weights = b"fake weight bytes";
+        let weights_offset = (HEADER_LEN + 2 * ENTRY_LEN) as u64;
+        let meta_offset = weights_offset + weights.len() as u64;
+        let entry = |name: &str, offset: u64, size: u64| -> [u8; ENTRY_LEN] {
+            let mut e = [0u8; ENTRY_LEN];
+            e[..name.len()].copy_from_slice(name.as_bytes());
+            e[NAME_LEN..NAME_LEN + 8].copy_from_slice(&offset.to_le_bytes());
+            e[NAME_LEN + 8..NAME_LEN + 16].copy_from_slice(&size.to_le_bytes());
+            e
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"BASALTMF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 48]);
+        bytes.extend_from_slice(&entry("weights", weights_offset, weights.len() as u64));
+        bytes.extend_from_slice(&entry("meta", meta_offset, meta.len() as u64));
+        bytes.extend_from_slice(weights);
+        bytes.extend_from_slice(meta.as_bytes());
+        let path = dir.join(name);
+        fs::write(&path, &bytes).unwrap();
+        path
+    }
+
+    /// `max_running` 是 entry 自己的，沒有就繼承 engine 的；`max_running_supported` 看模型的架構。
+    #[test]
+    fn config_models_reports_max_running_and_support() {
+        let dir = temp_dir("config-models-running");
+        fs::create_dir_all(dir.join("models")).unwrap();
+        let qwen = fake_basalt(&dir.join("models"), "alpha.basalt", r#"{"general.architecture":"qwen35","qwen35.context_length":32768}"#);
+        let ernie = fake_basalt(&dir.join("models"), "beta.basalt", r#"{"general.architecture":"ernie55"}"#);
+        assert!(modelopts::read_model_info(&qwen).is_some());
+        assert!(modelopts::read_model_info(&ernie).is_some());
+        let json = r#"{
+          "engine": {"max-running": 2},
+          "models": [
+            {"alias": "Alpha", "model": "models/alpha.basalt", "max-running": 8},
+            {"alias": "Beta", "model": "models/beta.basalt"}
+          ]
+        }"#
+        .to_string();
+        let models = super::config_models(&json, &dir);
+        // 自己的優先；qwen35 支援平行槽位。
+        assert_eq!(models[0].max_running, Some(8));
+        assert!(models[0].max_running_supported);
+        // 沒有就繼承 engine 的；ernie55 不支援。
+        assert_eq!(models[1].max_running, Some(2));
+        assert!(!models[1].max_running_supported);
+        // KV 預設值仍照舊。
+        assert_eq!(models[0].kv_default.as_deref(), Some("fp16"));
+        assert_eq!(models[1].kv_default.as_deref(), Some("fp8"));
     }
 
     #[test]
@@ -622,6 +694,7 @@ mod tests {
             &two_entry_config(),
             "z.basalt",
             &["beta.basalt".to_string(), "z.basalt".to_string()],
+            None,
         )
         .unwrap()
         .expect("有新 entry");
@@ -635,15 +708,37 @@ mod tests {
         assert!(added.get("kv").is_none());
         assert!(added.get("tail-role-token").is_none());
         // 不是物件或沒有 models 陣列 → Err。
-        assert!(super::add_to_config("[]", "x.basalt", &[]).is_err());
-        assert!(super::add_to_config("{}", "x.basalt", &[]).is_err());
-        assert!(super::add_to_config("not json", "x.basalt", &[]).is_err());
+        assert!(super::add_to_config("[]", "x.basalt", &[], None).is_err());
+        assert!(super::add_to_config("{}", "x.basalt", &[], None).is_err());
+        assert!(super::add_to_config("not json", "x.basalt", &[], None).is_err());
+    }
+
+    /// `max_context` 是 Some 時蓋過從同 repo 複製來的 `max-context`；沒有的就加上；None 維持原行為。
+    #[test]
+    fn add_max_context_overrides_the_copied_one() {
+        // B 有 max-context 8192，蓋成 131072。
+        let out = super::add_to_config(&two_entry_config(), "z.basalt", &["beta.basalt".to_string()], Some(131072))
+            .unwrap()
+            .expect("有新 entry");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        let added = parsed["models"].as_array().unwrap().last().unwrap();
+        assert_eq!(added["max-context"], 131072);
+        // 既有的 entry 不動。
+        assert_eq!(parsed["models"][1]["max-context"], 8192);
+        // 沒有同 repo 的 entry：沒有就加上，位置在 alias／model 之後。
+        let out = super::add_to_config(&two_entry_config(), "z.basalt", &[], Some(4096)).unwrap().unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        let added = parsed["models"].as_array().unwrap().last().unwrap();
+        assert_eq!(added["max-context"], 4096);
+        // 沒有同 repo 的 entry 時 key 依插入順序：alias、model、max-context。
+        // 檔名已在設定檔裡 → Ok(None)，不管傳不傳 context。
+        assert_eq!(super::add_to_config(&two_entry_config(), "beta.basalt", &[], Some(131072)).unwrap(), None);
     }
 
     #[test]
     fn add_without_sibling_has_only_alias_and_model() {
         let config = r#"{"models": [{"alias": "A", "model": "models/alpha.basalt", "gpu": "0"}]}"#;
-        let out = super::add_to_config(config, "x.basalt", &[]).unwrap().expect("有新 entry");
+        let out = super::add_to_config(config, "x.basalt", &[], None).unwrap().expect("有新 entry");
         let parsed: Value = serde_json::from_str(&out).unwrap();
         let added = parsed["models"].as_array().unwrap().last().unwrap();
         assert_eq!(
@@ -658,15 +753,15 @@ mod tests {
     fn add_is_none_when_file_already_listed() {
         let config = r#"{"models": [{"alias": "A", "model": "models/alpha.basalt"}]}"#;
         // 檔名相同就是已有，不管路徑寫法。
-        assert_eq!(super::add_to_config(config, "alpha.basalt", &[]).unwrap(), None);
+        assert_eq!(super::add_to_config(config, "alpha.basalt", &[], None).unwrap(), None);
         let backslash = r#"{"models": [{"alias": "A", "model": "sub\\alpha.basalt"}]}"#;
-        assert_eq!(super::add_to_config(backslash, "alpha.basalt", &[]).unwrap(), None);
+        assert_eq!(super::add_to_config(backslash, "alpha.basalt", &[], None).unwrap(), None);
     }
 
     #[test]
     fn add_keeps_key_order() {
         let config = r#"{"api_key": "k", "models": [{"model": "alpha.basalt", "alias": "A"}], "port": 8080}"#;
-        let out = super::add_to_config(config, "b.basalt", &[]).unwrap().expect("有新 entry");
+        let out = super::add_to_config(config, "b.basalt", &[], None).unwrap().expect("有新 entry");
         // 頂層 key 順序不變：api_key → models → port。
         let key_at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         assert!(key_at("\"api_key\"") < key_at("\"models\""));
@@ -685,13 +780,13 @@ mod tests {
           {"alias": "beta", "model": "other.basalt"},
           {"alias": "beta-2", "model": "elsewhere.basalt"}
         ]}"#;
-        let out = super::add_to_config(config, "beta.basalt", &[]).unwrap().expect("有新 entry");
+        let out = super::add_to_config(config, "beta.basalt", &[], None).unwrap().expect("有新 entry");
         let parsed: Value = serde_json::from_str(&out).unwrap();
         let added = parsed["models"].as_array().unwrap().last().unwrap();
         // beta、beta-2 都被占用 → beta-3。
         assert_eq!(added["alias"], "beta-3");
         // 沒撞名就是檔名本身。
-        let out = super::add_to_config(r#"{"models": []}"#, "beta.basalt", &[]).unwrap().unwrap();
+        let out = super::add_to_config(r#"{"models": []}"#, "beta.basalt", &[], None).unwrap().unwrap();
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["models"][0]["alias"], "beta");
     }

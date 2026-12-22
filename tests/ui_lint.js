@@ -143,7 +143,7 @@ const COMMANDS = new Set([
   "run_checks", "detect_tailscale", "start", "stop", "status",
   "detect_basalt", "pick_folder", "list_configs", "ui_language",
   "read_log", "check_updates", "start_update", "update_status", "dismiss_news", "open_link",
-  "config_models", "model_library", "start_download", "download_status", "cancel_download",
+  "config_models", "model_library", "start_download", "download_status", "cancel_download", "set_download_limit",
   "delete_info", "delete_model", "check_versions", "model_options", "set_model_options", "basalt_view",
 ]);
 for (const m of js.matchAll(/invoke\(\s*['"]([^'"]+)['"]/g)) {
@@ -173,6 +173,7 @@ const REQUIRED = [
   "newsBanner", "newsList", "newsDismissBtn",
   "startupModel", "librarySection", "libraryRefreshBtn", "libraryCheckBtn", "libraryNote", "downloadBox",
   "downloadText", "downloadBar", "downloadCancelBtn", "localModels", "remoteModels",
+  "confirmContextRow", "confirmContext", "downloadLimit",
 ];
 for (const id of REQUIRED) if (!ids.has(id)) errors.push("index.html is missing the required element id: " + id);
 const seen = new Set();

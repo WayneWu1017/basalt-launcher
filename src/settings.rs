@@ -40,6 +40,8 @@ pub struct Settings {
     pub idle_unload_min: u32,
     /// RAM for parked conversations in GiB; 0 = Basalt's default.
     pub conversation_cache_gib: u32,
+    /// Download speed limit in MB/s (1 MB = 1024*1024 bytes); 0 = no limit, at most 10000.
+    pub download_limit_mbs: u32,
 }
 
 /// `%APPDATA%\basalt-launcher`
@@ -70,9 +72,15 @@ impl Default for Settings {
                 .into_owned(),
             idle_unload_min: 0,
             conversation_cache_gib: 0,
+            download_limit_mbs: DEFAULT_DOWNLOAD_LIMIT_MBS,
         }
     }
 }
+
+/// 下載限速的預設值（MB/s）；`Settings.download_limit_mbs` 用。
+pub const DEFAULT_DOWNLOAD_LIMIT_MBS: u32 = 10;
+/// `download_limit_mbs` 的上限（MB/s）。
+pub const DOWNLOAD_LIMIT_MAX_MBS: u32 = 10000;
 
 /// 讀取設定檔；檔案不存在時回傳預設值。錯誤訊息一律含檔案路徑。
 pub fn load(path: &Path) -> Result<Settings, String> {
@@ -142,6 +150,12 @@ pub fn validate(s: &Settings) -> Vec<String> {
         problems.push(pick(
             "conversation_cache_gib 不可超過 1024 GiB",
             "conversation_cache_gib cannot be more than 1024 GiB",
+        ));
+    }
+    if s.download_limit_mbs > DOWNLOAD_LIMIT_MAX_MBS {
+        problems.push(pick(
+            "download_limit_mbs 不可超過 10000 MB/s",
+            "download_limit_mbs cannot be more than 10000 MB/s",
         ));
     }
     problems
@@ -235,7 +249,36 @@ mod tests {
         assert!(!s.vision);
         assert_eq!(s.idle_unload_min, 0);
         assert_eq!(s.conversation_cache_gib, 0);
+        assert_eq!(s.download_limit_mbs, DEFAULT_DOWNLOAD_LIMIT_MBS);
         assert!(!s.key_file.is_empty());
+    }
+
+    #[test]
+    fn download_limit_defaults_to_ten_and_old_files_get_it_too() {
+        assert_eq!(Settings::default().download_limit_mbs, 10);
+        let dir = temp_dir("old-download-limit");
+        let path = dir.join("settings.json");
+        fs::write(&path, r#"{"port": 9000}"#).unwrap();
+        let s = load(&path).unwrap();
+        assert_eq!(s.download_limit_mbs, 10);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn validate_limits_the_download_limit() {
+        let s = Settings { download_limit_mbs: DOWNLOAD_LIMIT_MAX_MBS, ..Default::default() };
+        assert!(validate(&s).is_empty(), "{:?}", validate(&s));
+        let s = Settings { download_limit_mbs: 0, ..Default::default() };
+        assert!(validate(&s).is_empty(), "0 means no limit");
+        let s = Settings { download_limit_mbs: 10001, ..Default::default() };
+        let problems = validate(&s);
+        assert_eq!(problems.len(), 1, "{:?}", problems);
+        assert!(problems[0].contains("download_limit_mbs"), "{:?}", problems);
+        crate::i18n::with_lang(Lang::En, || {
+            let p = validate(&s);
+            assert!(!i18n::has_cjk(&p[0]), "{p:?}");
+            assert!(p[0].contains("download_limit_mbs"), "{p:?}");
+        });
     }
 
     #[test]

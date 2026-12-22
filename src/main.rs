@@ -58,6 +58,7 @@ fn main() {
             ipc::start_download,
             ipc::download_status,
             ipc::cancel_download,
+            ipc::set_download_limit,
             ipc::check_versions,
             ipc::delete_info,
             ipc::delete_model,

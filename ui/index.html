@@ -95,7 +95,7 @@
       <h2 class="sectionTitle" data-i18n="section.models">模型</h2>
       <table class="models">
         <thead>
-          <tr><th data-i18n="models.header.name">模型</th><th data-i18n="models.header.status">狀態</th></tr>
+          <tr><th data-i18n="models.header.name">模型</th><th data-i18n="models.header.status">狀態</th><th data-i18n="models.header.settings">設定</th><th class="modelsOptionsColumn" aria-label=""></th></tr>
         </thead>
         <tbody id="modelsBody"></tbody>
       </table>
@@ -365,6 +365,11 @@
         </span>
       </div>
       <p id="libraryNote" class="hint"></p>
+      <div class="downloadLimitRow">
+        <label class="downloadLimitLabel" for="downloadLimit" data-i18n="row.downloadLimit">下載限速（MB/s）</label>
+        <input id="downloadLimit" class="mono port" type="number" min="0" max="10000" step="1">
+        <p class="hint" data-i18n="hint.downloadLimit">模型下載的速度上限，下載中也能改。0 = 不限速。</p>
+      </div>
       <div id="downloadBox" class="downloadBox" hidden>
         <span id="downloadText" class="downloadText"></span>
         <progress id="downloadBar" max="100" value="0"></progress>
@@ -396,6 +401,10 @@
     <form method="dialog">
       <h2 id="confirmTitle" class="confirmTitle"></h2>
       <p id="confirmText" class="confirmText"></p>
+      <div id="confirmContextRow" class="optRow" hidden>
+        <label for="confirmContext" data-i18n="confirm.context">context 長度</label>
+        <select id="confirmContext"></select>
+      </div>
       <div class="confirmButtons">
         <button id="confirmCancel" value="cancel" data-i18n="btn.cancel">取消</button>
         <button id="confirmOk" value="ok" class="primary"></button>

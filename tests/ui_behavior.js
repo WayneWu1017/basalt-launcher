@@ -3,14 +3,14 @@
 // 9 = also the startup model and the model library, 10 = also deleting a model,
 // 11 = also version marks, updating a model and checking versions,
 // 12 = also the vision switch, 13 = also the idle-unload and conversation-cache numbers,
-// 14 = also the per-model options of a downloaded model).
+// 14 = also the per-model options of a downloaded model,
 // Needs jsdom, which is not a project dependency: install it anywhere and point NODE_PATH at its
 // node_modules, for example  npm i --prefix %TEMP%\jsdom jsdom@26  then  set NODE_PATH=%TEMP%\jsdom\node_modules
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
 
-const stage = Number(process.argv[2] || 14);
+const stage = Number(process.argv[2] || 15);
 const ui = path.join(__dirname, "..", "ui");
 const read = (f) => fs.readFileSync(path.join(ui, f), "utf8");
 const VIEW = "http://127.0.0.1:18080/";
@@ -21,7 +21,7 @@ const baseSettings = () => ({
   allowed_hosts: [], env: [], effort_end: false, vision: false, idle_unload_min: 0, conversation_cache_gib: 0,
   extra_args: "", close_stops_basalt: false,
   minimize_to_tray: false, language: "en", key_file: "k.txt", after_update: "python patch.py {dir}",
-  startup_model: "",
+  startup_model: "", download_limit_mbs: 10,
 });
 const noNews = () => ({ new_repos: [], files: [] });
 const GB = 1024 * 1024 * 1024;
@@ -45,8 +45,8 @@ async function boot(overrides = {}) {
     idleOn: 0,
     cacheOn: 0,
     configModels: [
-      { index: 0, alias: "qwen", file: "qwen.basalt", size: 3 * GB, max_context: null, kv: null, kv_default: "fp16" },
-      { index: 1, alias: "llama", file: "llama.basalt", size: null, max_context: null, kv: null, kv_default: null },
+      { index: 0, alias: "qwen", file: "qwen.basalt", size: 3 * GB, max_context: null, kv: null, max_running: null, max_running_supported: true, kv_default: "fp16" },
+      { index: 1, alias: "llama", file: "llama.basalt", size: null, max_context: null, kv: null, max_running: null, max_running_supported: false, kv_default: null },
     ],
     // What model_options reports; the tests that need other fields set backend.modelOptions.
     modelOptions: () => ({
@@ -84,7 +84,7 @@ async function boot(overrides = {}) {
     detect_tailscale: () => "NotInstalled",
     detect_basalt: () => [],
     list_configs: () => ["basalt_config.json"],
-    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: [], effort_end_on: false, vision_on: backend.visionOn, idle_unload_min: backend.idleOn, conversation_cache_gib: backend.cacheOn, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
+    status: () => ({ state: backend.run === "Failed" ? { Failed: { exit_code: 1, last_lines: ["boom"] } } : backend.run, models: backend.statusModels || [], effort_end_on: false, vision_on: backend.visionOn, idle_unload_min: backend.idleOn, conversation_cache_gib: backend.cacheOn, patch_present: null, view_url: VIEW, load_error: backend.loadError }),
     start: () => { backend.run = "Starting"; },
     stop: () => { backend.run = "Stopped"; },
     read_log: ({ previous }) => backend.log[previous],
@@ -95,7 +95,8 @@ async function boot(overrides = {}) {
     open_link: () => {},
     config_models: () => structuredClone(backend.configModels),
     model_library: () => structuredClone(backend.library),
-    start_download: ({ repo, file }) => { backend.downloadStates = [{ state: "downloading", file, done: 0, total: 5 * GB, message: "" }]; },
+    start_download: ({ repo, file, maxContext }) => { backend.lastDownload = { repo, file, maxContext }; backend.downloadStates = [{ state: "downloading", file, done: 0, total: 5 * GB, message: "" }]; },
+    set_download_limit: ({ mbps }) => { backend.limitCalls = backend.limitCalls || []; backend.limitCalls.push(mbps); backend.settings.download_limit_mbs = mbps; },
     download_status: () => (backend.downloadStates.length > 1 ? backend.downloadStates.shift() : backend.downloadStates[0]),
     cancel_download: () => { backend.downloadStates = [{ state: "cancelled", file: "q8.basalt", done: 1 * GB, total: 5 * GB, message: "" }]; },
     check_versions: () => { backend.downloadStates = backend.checkResult
@@ -518,7 +519,7 @@ test(9, "a download asks first, shows progress and refreshes when done", async (
   await flush();
   await click("confirmOk");
   eq(count("start_download"), 1, "started");
-  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "q8.basalt" }, "arguments");
+  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "q8.basalt", maxContext: 131072 }, "arguments");
   const before = count("model_library");
   backend.downloadStates = [{ state: "done", file: "q8.basalt", done: 5 * GB, total: 5 * GB, message: "" }];
   await advance(500);
@@ -703,7 +704,7 @@ test(11, "an outdated model shows the mark and the update button, which asks fir
   await flush();
   await click("confirmOk");
   eq(count("start_download"), 1, "started");
-  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "qwen.basalt" }, "arguments");
+  eq(calls.filter((c) => c.name === "start_download")[0].args, { repo: "jesdga/Qwen", file: "qwen.basalt", maxContext: null }, "arguments");
   await advance(500);
   ok(!$("downloadBox").hidden, "the progress box shows while the new version downloads");
 });
@@ -941,6 +942,160 @@ test(14, "the override warning names the flags", async () => {
   await clickBtn(localOptionsBtn($));
   ok(shown($("optOverride")), "the warning shows");
   eq($("optOverride").textContent, "--kv --max-context in the extra arguments overrides these values.", "the warning text");
+});
+
+// The rows of #modelsBody, as drawn.
+const modelRows = ($) => [...$("modelsBody").children];
+const modelsOptionsBtns = ($) => [...$("modelsBody").querySelectorAll("button.modelsOptionsBtn")];
+
+// A status whose models list is the given ids, each unloaded.
+const modelsStatus = (ids) => (ids || ["qwen", "llama"]).map((id) => ({ id, status: "unloaded" }));
+const bootModels = (ids) => boot({ statusModels: modelsStatus(ids) });
+
+test(15, "the download question asks for the context, 131072 preselected; the others hide it", async () => {
+  const { $, click, count, backend } = await boot();
+  const buttons = libraryButtonsIn($, "jesdga/Qwen");
+  buttons[0].click();
+  await flush();
+  ok($("confirmDialog").open, "dialog open");
+  ok(shown($("confirmContextRow")), "the context row shows for a new download");
+  eq(optValues($, "confirmContext"), ["8192", "16384", "32768", "65536", "131072", "262144", "524288", "1048576"], "the choices");
+  eq($("confirmContext").value, "131072", "preselected");
+  eq($("confirmContext").options[4].textContent, "131,072", "labels are formatted");
+  eq(count("start_download"), 0, "nothing before the answer");
+  await click("confirmCancel");
+  buttons[0].click();
+  await flush();
+  $("confirmContext").value = "32768";
+  await click("confirmOk");
+  eq(count("start_download"), 1, "started");
+  eq(backend.lastDownload, { repo: "jesdga/Qwen", file: "q8.basalt", maxContext: 32768 }, "the picked context is sent");
+  // Updating a model: the same dialog, no context row.
+  const withVersion = await bootWithVersion("outdated");
+  localUpdateBtn(withVersion.$).click();
+  await flush();
+  ok(shown(withVersion.$("confirmDialog")), "update dialog open");
+  ok(!shown(withVersion.$("confirmContextRow")), "the context row is hidden when updating");
+  // Deleting: hidden too.
+  const del = await boot();
+  localDeleteBtn(del.$).click();
+  await flush();
+  ok(!shown(del.$("confirmContextRow")), "the context row is hidden when deleting");
+});
+
+test(15, "the speed limit is filled from the settings, saved on change and carried by every save", async () => {
+  const { w, $, click, advance, backend, count } = await boot({ settings: { ...baseSettings(), download_limit_mbs: 25 } });
+  eq($("downloadLimit").value, "25", "filled from settings");
+  $("downloadLimit").value = "0";
+  $("downloadLimit").dispatchEvent(new w.Event("change"));
+  await flush();
+  eq(count("set_download_limit"), 1, "sent at once");
+  eq(backend.limitCalls, [0], "0 = no limit");
+  eq(backend.settings.download_limit_mbs, 0, "saved by the command");
+  ok($("message").textContent.includes("0 MB/s"), "says so: " + $("message").textContent);
+  // A start saves the form: the limit must survive.
+  await click("toggleBtn");
+  await flush();
+  eq(count("save_settings"), 1, "saved before starting");
+  eq(backend.settings.download_limit_mbs, 0, "the limit is carried by gatherSettings");
+  // A language change saves too.
+  $("languageSelect").dispatchEvent(new w.Event("change"));
+  await flush();
+  eq(backend.settings.download_limit_mbs, 0, "still carried after the language change");
+  // Not a whole number, negative or too big: shown, not sent, the field goes back.
+  for (const bad of ["-1", "1.5", "10001", "abc"]) {
+    $("downloadLimit").value = bad;
+    $("downloadLimit").dispatchEvent(new w.Event("change"));
+    await flush();
+    eq(count("set_download_limit"), 1, `${bad} is not sent`);
+    eq($("downloadLimit").value, "0", `${bad} goes back`);
+    ok($("message").textContent.includes("whole number from 0 to 10000"), `${bad}: ` + $("message").textContent);
+    ok($("message").classList.contains("error"), `${bad} as an error`);
+  }
+  // The upper bound is accepted.
+  $("downloadLimit").value = "10000";
+  $("downloadLimit").dispatchEvent(new w.Event("change"));
+  await flush();
+  eq(backend.limitCalls, [0, 10000], "10000 is sent");
+});
+
+test(15, "the speed limit stays usable while Basalt runs and while a download runs", async () => {
+  const { $, click, setRun, advance, backend } = await boot();
+  await setRun("Ready");
+  await click("tabBtnSettings");
+  ok(shown($("downloadLimit")), "visible on the settings tab");
+  ok(!$("downloadLimit").disabled, "usable while Basalt runs");
+  backend.downloadStates = [{ state: "downloading", file: "q8.basalt", done: 0, total: 5 * GB, message: "" }];
+  await advance(500);
+  ok(!$("downloadLimit").disabled, "usable while a download runs");
+  eq($("downloadLimit").value, "10", "shows the saved limit");
+});
+
+test(15, "the models table shows the settings of each entry and an Options button", async () => {
+  const { $, setRun, clickBtn, count, calls } = await bootModels();
+  await setRun("Ready");
+  const rows = modelRows($);
+  eq(rows.length, 2, "two rows");
+  eq(rows[0].querySelectorAll("td").length, 4, "four columns");
+  // qwen: nothing set, the defaults are marked; KV default from the architecture; requests at once supported.
+  eq(rows[0].querySelectorAll("td")[2].textContent, "context 8,192 (default) · KV fp16 (default) · requests at once 1 (default)", "the settings text");
+  // llama: the architecture is unknown, so no KV and nothing about requests.
+  eq(rows[1].querySelectorAll("td")[2].textContent, "context 8,192 (default)", "unknown architecture");
+  const buttons = modelsOptionsBtns($);
+  eq(buttons.length, 2, "one Options button per row");
+  eq(buttons.map((b) => b.textContent), ["Options", "Options"], "the button");
+  await clickBtn(buttons[0]);
+  eq(count("model_options"), 1, "opens the options of qwen");
+  eq(calls.filter((c) => c.name === "model_options")[0].args, { index: 0, file: "qwen.basalt" }, "arguments");
+  ok($("modelDialog").open, "the dialog is open");
+});
+
+test(15, "a model with no config entry shows a dash and no button; set values replace the marks", async () => {
+  const config = [
+    { index: 0, alias: "qwen", file: "qwen.basalt", size: 3 * GB, max_context: 131072, kv: "int8", max_running: 4, max_running_supported: true, kv_default: "fp16" },
+    { index: 1, alias: "llama", file: "llama.basalt", size: null, max_context: null, kv: null, max_running: null, max_running_supported: false, kv_default: null },
+  ];
+  const { $, setRun } = await boot({ configModels: config, statusModels: modelsStatus(["qwen", "llama", "ghost"]) });
+  await setRun("Ready");
+  const rows = modelRows($);
+  eq(rows.length, 3, "three rows");
+  eq(rows[0].querySelectorAll("td")[2].textContent, "context 131,072 · KV int8 · requests at once 4", "the values as set");
+  eq(rows[2].querySelectorAll("td")[2].textContent, "—", "no entry");
+  ok(!rows[2].querySelector("button"), "no button without an entry");
+  eq(modelsOptionsBtns($).length, 2, "two buttons");
+});
+
+test(15, "the frequent poll does not rebuild the rows; saving the options updates them at once", async () => {
+  const { $, setRun, click, clickBtn, advance, backend, count } = await bootModels();
+  await setRun("Ready");
+  const before = modelRows($);
+  await advance(3000);
+  eq(modelRows($), before, "the same nodes after three polls of the same state");
+  const btn = modelsOptionsBtns($)[0];
+  await clickBtn(btn);
+  $("optContext").value = "262144";
+  // What the backend returns once the options are written.
+  backend.configModels[0].max_context = 262144;
+  await click("optSave");
+  eq(count("config_models"), 2, "the config was re-read");
+  eq(modelRows($)[0].querySelectorAll("td")[2].textContent, "context 262,144 · KV fp16 (default) · requests at once 1 (default)", "updated right away");
+  // The same data again: nothing is rebuilt.
+  const after = modelRows($);
+  await advance(3000);
+  eq(modelRows($), after, "still the same nodes");
+});
+
+test(15, "a status change redraws the models table", async () => {
+  const { $, setRun, advance, backend } = await bootModels();
+  await setRun("Ready");
+  const pill = () => modelRows($)[0].querySelector(".pill").textContent;
+  const before = pill();
+  backend.statusModels = [{ id: "qwen", status: "loaded" }, { id: "llama", status: "unloaded" }];
+  await advance(1000);
+  ok(pill() !== before && pill() === "Loaded", "the pill follows the status: " + pill());
+  const nodes = modelRows($);
+  await advance(1000);
+  eq(modelRows($), nodes, "and then stays");
 });
 
 (async () => {

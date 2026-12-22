@@ -5,7 +5,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -17,14 +17,19 @@ pub const CHUNK: u64 = 256 * 1024 * 1024;
 const BUF: usize = 128 * 1024;
 /// 連續幾次完全沒有進展就放棄（`.part` 留著）。
 const MAX_STALLS: usize = 5;
+/// 限速時一次最多睡多久；再長就無法在約 0.2 秒內回應取消。
+const WAIT_STEP: Duration = Duration::from_millis(50);
 
-/// 一次下載要的東西。`dest` 是最終檔名，`.part` 由 [`part_path`] 算出來。
+/// 一次下載要的東西。`dest` 是最終檔名，`.part` 由 [`part_path`] 算出來。`limit` 回目前
+/// 的上限（bytes／秒，0 = 不限速），寫入迴圈每次讀它；限速改變就重新起算，停頓之後不累積額度。
+/// 驗 SHA-256 不限速。
 pub struct DownloadRequest<'a> {
     pub dest: &'a Path,
     pub size: u64,
     pub sha256: &'a str,
     pub chunk: u64,
     pub retry_delay: Duration,
+    pub limit: &'a dyn Fn() -> u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +77,7 @@ pub type Fetch<'a> = dyn Fn(u64, u64) -> Result<Box<dyn Read>, String> + 'a;
 /// 每寫完一块呼叫 `progress(Downloading, 目前長度)`，算雜湊時呼叫 `progress(Verifying, 已算 bytes)`；
 /// 兩次之間檢查 `cancelled()`，是就回 `Cancelled`（`.part` 留著）。fetch 失敗、讀取失敗、提早結束都
 /// 等 `retry_delay` 從目前的長度再要；連續 [`MAX_STALLS`] 次長度没成長回 `Failed`。
+/// 寫入速度受 `req.limit` 限制（見 [`DownloadRequest`]）；驗 SHA-256 不限速。
 pub fn download(
     req: &DownloadRequest,
     fetch: &Fetch,
@@ -97,7 +103,7 @@ pub fn download(
         let want = req.chunk.min(req.size - start);
         // fetch 失敗不影響進度：長度照樣重算，没成長就算一次停頓。
         if let Ok(mut reader) = fetch(start, start + want - 1) {
-            write_range(&part, start, want, &mut *reader, &mut buffer, progress, cancelled)?;
+            write_range(req, start, &mut *reader, &mut buffer, progress, cancelled)?;
         }
         let now = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         if now > len {
@@ -139,16 +145,19 @@ pub fn download(
 /// 把 `reader` 的內容 append 到 `part` 後面，最多 `want` 個位元組；伺服器多給的直接丢掉。
 /// 正常停下來（抓滿、伺服器提早結束、讀取錯）都回 `Ok(())`（都可重試）；取消回
 /// `Err(Cancelled)`；開檔或寫檔失敗（磁碟滿之類）回 `Err(Failed(..))`，不重試。
+/// `req.limit()` 是目前的限速（bytes／秒，0 = 不限）：每次讀之前先向 [`Pacer`] 要額度，沒有就
+/// 小睡一下再問（期間檢查取消），所以只讀得下的量才讀，不會多讀再丟掉。
 fn write_range(
-    part: &Path,
+    req: &DownloadRequest,
     start: u64,
-    want: u64,
     reader: &mut dyn Read,
     buffer: &mut [u8],
     progress: &dyn Fn(Phase, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), DownloadError> {
-    let mut file = OpenOptions::new().append(true).create(true).open(part).map_err(|e| {
+    let part = part_path(req.dest);
+    let want = req.chunk.min(req.size - start);
+    let mut file = OpenOptions::new().append(true).create(true).open(&part).map_err(|e| {
         DownloadError::Failed(format!(
             "{}{}: {e}",
             pick("無法寫入 ", "Failed to write "),
@@ -156,8 +165,23 @@ fn write_range(
         ))
     })?;
     let mut written = 0u64;
+    let mut pacer = Pacer::new();
     while written < want {
-        let take = ((want - written) as usize).min(buffer.len());
+        let mut take = ((want - written) as usize).min(buffer.len());
+        let limit = (req.limit)();
+        if limit > 0 {
+            // 一次至少讀 0.1 秒的量，免得限速時每次只讀幾個 byte。
+            let need = (take as u64).min((limit / 10).max(1));
+            let wait = pacer.wait_for(limit, need, Instant::now());
+            if !wait.is_zero() {
+                if cancelled() {
+                    return Err(DownloadError::Cancelled);
+                }
+                std::thread::sleep(wait.min(WAIT_STEP));
+                continue;
+            }
+            take = need as usize;
+        }
         match reader.read(&mut buffer[..take]) {
             // 伺服器提早結束或讀取錯：这一段算結束，外層看有沒有進展決定重試或放棄。
             Ok(0) | Err(_) => return Ok(()),
@@ -170,6 +194,9 @@ fn write_range(
                     ))
                 })?;
                 written += n as u64;
+                if limit > 0 {
+                    pacer.used(n as u64);
+                }
                 progress(Phase::Downloading, start + written);
                 if cancelled() {
                     return Err(DownloadError::Cancelled);
@@ -178,6 +205,43 @@ fn write_range(
         }
     }
     Ok(())
+}
+
+/// 限速的額度（token bucket）：每秒補 `limit` bytes，最多存 0.25 秒的量，所以網路停頓後不會爆衝。
+/// 限速改變就從 0 重新起算。
+struct Pacer {
+    limit: u64,
+    allowance: f64,
+    last: Instant,
+}
+
+impl Pacer {
+    fn new() -> Self {
+        Pacer { limit: 0, allowance: 0.0, last: Instant::now() }
+    }
+
+    /// 還要等多久才有 `need` bytes 的額度（現在就有回 0）。`limit` 不可為 0。
+    fn wait_for(&mut self, limit: u64, need: u64, now: Instant) -> Duration {
+        if limit != self.limit {
+            self.limit = limit;
+            self.allowance = 0.0;
+            self.last = now;
+        }
+        let cap = (limit as f64 / 4.0).max(need as f64);
+        let earned = now.saturating_duration_since(self.last).as_secs_f64() * limit as f64;
+        self.allowance = (self.allowance + earned).min(cap);
+        self.last = now;
+        let missing = need as f64 - self.allowance;
+        if missing <= 0.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64(missing / limit as f64)
+        }
+    }
+
+    fn used(&mut self, bytes: u64) {
+        self.allowance -= bytes as f64;
+    }
 }
 
 /// 算 `path` 的 SHA-256（小寫十六進位），期間以 `progress(已算的 bytes)` 回報並檢查 `cancelled()`；
@@ -216,9 +280,9 @@ pub fn file_sha256(path: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> 
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     use super::*;
 
@@ -260,7 +324,7 @@ mod tests {
 
     fn no_progress(_phase: Phase, _bytes: u64) {}
 
-    /// `dest` 由呼叫端傳完整路徑，借用的生命週期和 request 一致。
+    /// `dest` 由呼叫端傳完整路徑，借用的生命週期和 request 一致。`limit` 不限速（0）。
     fn request<'a>(dest: &'a Path, size: u64, hash: &'a str) -> DownloadRequest<'a> {
         DownloadRequest {
             dest,
@@ -268,6 +332,7 @@ mod tests {
             sha256: hash,
             chunk: 100,
             retry_delay: Duration::ZERO,
+            limit: &|| 0,
         }
     }
 
@@ -487,6 +552,111 @@ mod tests {
         };
         let req = DownloadRequest { chunk: bytes.len() as u64 * 2, ..req };
         download(&req, &fetch, &no_progress, &no_cancel()).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        cleanup(&dir);
+    }
+
+    /// 額度照時間補、存量有上限（停頓後不爆衝）、限速改變就重新起算。時間用參數給，不用真的等。
+    #[test]
+    fn pacer_fills_caps_and_resets() {
+        let mut pacer = Pacer::new();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert_eq!(pacer.wait_for(1000, 100, t0), Duration::from_millis(100));
+        assert_eq!(pacer.wait_for(1000, 100, ms(100)), Duration::ZERO);
+        pacer.used(100);
+        assert!(!pacer.wait_for(1000, 100, ms(100)).is_zero());
+        // 停了 60 秒也只存 0.25 秒的量（250 bytes）：用掉兩次 100 之後第三次要等。
+        for _ in 0..2 {
+            assert_eq!(pacer.wait_for(1000, 100, ms(60_000)), Duration::ZERO);
+            pacer.used(100);
+        }
+        assert!(!pacer.wait_for(1000, 100, ms(60_000)).is_zero());
+        // 改了限速：存量歸零。
+        assert_eq!(pacer.wait_for(2000, 100, ms(60_000)), Duration::from_millis(50));
+    }
+
+    fn limited<'a>(dest: &'a Path, hash: &'a str, limit: &'a dyn Fn() -> u64) -> DownloadRequest<'a> {
+        DownloadRequest { limit, ..request(dest, data().len() as u64, hash) }
+    }
+
+    #[test]
+    fn limits_the_speed_across_chunks() {
+        let dir = temp_dir("limit");
+        let bytes = data();
+        let hash = hex(&bytes);
+        let dest = dir.join("model.basalt");
+        // 1000 bytes、每秒 2000、chunk 100：約 0.5 秒。
+        let limit = || 2000;
+        let start = Instant::now();
+        download(&limited(&dest, &hash, &limit), &good_fetch(), &no_progress, &no_cancel()).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        assert!(elapsed >= Duration::from_millis(450), "{elapsed:?}");
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn the_limit_can_be_lifted_while_running() {
+        let dir = temp_dir("limit-change");
+        let bytes = data();
+        let hash = hex(&bytes);
+        let dest = dir.join("model.basalt");
+        // 每秒 200 bytes 的話要 5 秒；寫到 100 就改成不限速。
+        let value = AtomicU64::new(200);
+        let limit = || value.load(Ordering::SeqCst);
+        let lift = |phase: Phase, done: u64| {
+            if phase == Phase::Downloading && done >= 100 {
+                value.store(0, Ordering::SeqCst);
+            }
+        };
+        let start = Instant::now();
+        download(&limited(&dest, &hash, &limit), &good_fetch(), &lift, &no_cancel()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn a_very_slow_limit_still_responds_to_cancel() {
+        let dir = temp_dir("limit-cancel");
+        let bytes = data();
+        let hash = hex(&bytes);
+        let dest = dir.join("model.basalt");
+        // 每秒 1 byte：一直在等；200 ms 後取消。
+        let limit = || 1;
+        let start = Instant::now();
+        let cancelled = || start.elapsed() >= Duration::from_millis(200);
+        let result = download(&limited(&dest, &hash, &limit), &good_fetch(), &no_progress, &cancelled);
+        assert_eq!(result, Err(DownloadError::Cancelled));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(part_path(&dest).exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn verifying_is_not_limited() {
+        let dir = temp_dir("limit-verify");
+        let bytes = data();
+        let dest = dir.join("model.basalt");
+        // 每秒 1 byte、档案已完整：fetch 不會被呼叫，驗證也不限速，几毫秒就結束。
+        fs::write(part_path(&dest), &bytes).unwrap();
+        let limit = Arc::new(AtomicU64::new(1));
+        let seen = limit.clone();
+        let limit_fn = move || seen.load(Ordering::SeqCst);
+        let (calls, fetch) = flaky_fetch(0, usize::MAX);
+        let req = DownloadRequest {
+            dest: &dest,
+            size: bytes.len() as u64,
+            sha256: &hex(&bytes),
+            chunk: 100,
+            retry_delay: Duration::ZERO,
+            limit: &limit_fn,
+        };
+        let start = Instant::now();
+        download(&req, &fetch, &no_progress, &no_cancel()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(calls.lock().unwrap().is_empty());
         assert_eq!(fs::read(&dest).unwrap(), bytes);
         cleanup(&dir);
     }

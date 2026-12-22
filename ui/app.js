@@ -28,9 +28,11 @@ const state = {
   lastTailscale: undefined,  // last detect_tailscale result, so a language change can redraw its line
   updating: false,      // an update is running: the form and the update buttons stay locked
   news: null,           // last check_updates news, so a language change can redraw the rows
+  downloadLimitMbs: 10, // the download speed limit in MB/s (0 = no limit), from the settings
   lastInfo: null,       // last check_updates result, for the same reason
   checkTimer: null,     // setInterval handle of the 24-hour check
   library: null,        // last model_library result, for the download question and a language change
+  modelsKey: "",        // what #modelsBody was last drawn from; an unchanged poll keeps the rows
   startupModel: "",     // saved choice; the select is only filled once the config has been read
   configModels: null,   // last config_models result, null until the first one
   lastLoadError: "",    // last status().load_error shown, so the same one is shown once
@@ -257,9 +259,21 @@ function renderModels(status) {
   const ready = stateNameOf(status) === "Ready";
   section.hidden = !ready;
   const body = byId("modelsBody");
-  while (body.firstChild) body.removeChild(body.firstChild);
-  if (!ready) return;
+  if (!ready) {
+    state.modelsKey = "";
+    while (body.firstChild) body.removeChild(body.firstChild);
+    return;
+  }
   const models = Array.isArray(status.models) ? status.models : [];
+  // The status poll runs every second: rebuild the rows only when what they would show changed,
+  // so an Options button keeps the focus it has.
+  const config = state.configModels || [];
+  // The texts the rows are drawn with are part of the key, so a language change redraws them.
+  const key = JSON.stringify([t("btn.options"), models.map((m) => [m.id, m.status]),
+    config.map((m) => [m.index, m.file, m.alias, m.max_context, m.kv, m.kv_default, m.max_running, m.max_running_supported])]);
+  if (key === state.modelsKey) return;
+  state.modelsKey = key;
+  while (body.firstChild) body.removeChild(body.firstChild);
   for (const model of models) {
     const tr = document.createElement("tr");
     const tdId = document.createElement("td");
@@ -274,8 +288,50 @@ function renderModels(status) {
     tdStatus.appendChild(pill);
     tr.appendChild(tdId);
     tr.appendChild(tdStatus);
+    // The settings column: the same entry as in #localModels, matched by alias. "—" when the
+    // running model has no config entry; then there is no Options button either.
+    const entry = config.find((m) => m.alias === model.id);
+    const tdSettings = document.createElement("td");
+    const tdOptions = document.createElement("td");
+    tdOptions.className = "modelsOptionsColumn";
+    if (entry) {
+      tdSettings.textContent = settingsText(entry);
+      const optionsBtn = document.createElement("button");
+      optionsBtn.type = "button";
+      optionsBtn.className = "secondary modelsOptionsBtn";
+      optionsBtn.textContent = t("btn.options");
+      optionsBtn.addEventListener("click", () => openModelOptions(entry));
+      tdOptions.appendChild(optionsBtn);
+    } else {
+      tdSettings.textContent = "—";
+    }
+    tr.appendChild(tdSettings);
+    tr.appendChild(tdOptions);
     body.appendChild(tr);
   }
+}
+
+// "context 131,072 · KV fp16 · 同時請求 1" for one config entry: a value that is not set shows
+// Basalt's default with opt.defaultMark; an unknown KV is not said; requests at once only when the
+// architecture supports them.
+function settingsText(model) {
+  const mark = t("opt.defaultMark");
+  const context = typeof model.max_context === "number"
+    ? model.max_context.toLocaleString("en-US")
+    : DEFAULT_CONTEXT.toLocaleString("en-US") + mark;
+  let text = t("models.settings.context", { value: context });
+  if (model.kv !== null && model.kv !== undefined) {
+    text += " · " + t("models.settings.kv", { value: model.kv });
+  } else if (model.kv_default !== null && model.kv_default !== undefined) {
+    text += " · " + t("models.settings.kv", { value: model.kv_default + mark });
+  }
+  if (model.max_running_supported) {
+    const running = typeof model.max_running === "number"
+      ? String(model.max_running)
+      : String(DEFAULT_RUNNING) + mark;
+    text += " · " + t("models.settings.running", { value: running });
+  }
+  return text;
 }
 
 // The restart note under the vision switch: shown only while Basalt runs and the switch differs
@@ -359,6 +415,7 @@ function fillSettingsForm(settings) {
   byId("minimizeToTray").checked = Boolean(settings.minimize_to_tray);
   byId("languageSelect").value = settings.language || "auto";
   byId("keyFile").value = settings.key_file;
+  applyDownloadLimit(settings.download_limit_mbs);
 
   // The config select always starts from the saved file; the folder's list
   // replaces it as soon as it arrives.
@@ -443,7 +500,42 @@ function gatherSettings() {
     language: byId("languageSelect").value,
     key_file: byId("keyFile").value.trim(),
     startup_model: state.startupModel,
+    download_limit_mbs: state.downloadLimitMbs,
   };
+}
+
+// ---- the download speed limit ----
+
+// The limit in the form (MB/s, 0 = no limit): filled from the settings, sent with set_download_limit
+// on change, and carried by gatherSettings so a start or a language change cannot reset it.
+const DOWNLOAD_LIMIT_MAX = 10000;
+
+function downloadLimitOr(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 && n <= DOWNLOAD_LIMIT_MAX ? n : fallback;
+}
+
+function applyDownloadLimit(value) {
+  state.downloadLimitMbs = downloadLimitOr(value, 10);
+  byId("downloadLimit").value = state.downloadLimitMbs;
+}
+
+async function changeDownloadLimit() {
+  const raw = byId("downloadLimit").value.trim();
+  const n = Number(raw);
+  if (raw === "" || !Number.isInteger(n) || n < 0 || n > DOWNLOAD_LIMIT_MAX) {
+    // Not sent: the field goes back to the last value that was.
+    byId("downloadLimit").value = state.downloadLimitMbs;
+    showMessage(t("msg.badDownloadLimit", { max: DOWNLOAD_LIMIT_MAX }), true);
+    return;
+  }
+  const res = await call("set_download_limit", { mbps: n });
+  if (!res.ok) {
+    byId("downloadLimit").value = state.downloadLimitMbs;
+    return;
+  }
+  state.downloadLimitMbs = n;
+  showMessage(t("msg.downloadLimitSaved", { mbps: n }), false);
 }
 
 // ---- config file list ----
@@ -914,13 +1006,27 @@ function startUpdatePolling() {
   poll();
 }
 
-// Our own modal instead of window.confirm. Esc and "cancel" both resolve to false.
-function askConfirm({ title, text, ok }) {
+// Our own modal instead of window.confirm. Esc and "cancel" both resolve to false. The context
+// row is shown only for a new download (context is given); the other questions hide it.
+function askConfirm({ title, text, ok, context }) {
   const dialog = byId("confirmDialog");
   if (dialog.open) return Promise.resolve(false);
   byId("confirmTitle").textContent = title;
   byId("confirmText").textContent = text;
   byId("confirmOk").textContent = ok;
+  const row = byId("confirmContextRow");
+  row.hidden = !context;
+  if (context) {
+    const select = byId("confirmContext");
+    while (select.firstChild) select.removeChild(select.firstChild);
+    for (const value of CONTEXT_CHOICES) {
+      const option = document.createElement("option");
+      option.value = String(value);
+      option.textContent = value.toLocaleString("en-US");
+      select.appendChild(option);
+    }
+    select.value = String(DOWNLOAD_CONTEXT);
+  }
   dialog.returnValue = ""; // Esc leaves it unchanged, so an old "ok" must not survive
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
@@ -949,6 +1055,9 @@ function renderUpdateNotices() {
 // ---- the startup model select and the model library ----
 
 const GB = 1024 * 1024 * 1024;
+
+// The context a new download asks for (a power of two, 131072 is preselected).
+const DOWNLOAD_CONTEXT = 131072;
 
 // GiB with one decimal, labelled "GB" like the rest of the app.
 function gbText(bytes) {
@@ -1002,6 +1111,8 @@ async function refreshConfigModels() {
   state.configModels = Array.isArray(res.value) ? res.value : [];
   renderStartupOptions();
   renderLocalModels();
+  // The models table at the top shows the same settings; redraw it now.
+  if (lastStatus) renderModels(lastStatus);
 }
 
 // Whether Basalt is running right now (starting counts as running).
@@ -1473,14 +1584,17 @@ async function askDownload(repo, file) {
   } else {
     text = t("confirm.downloadTextNoSpace", params);
   }
-  const yes = await askConfirm({ title: t("confirm.downloadTitle", params), text, ok: t("btn.download") });
+  const yes = await askConfirm({ title: t("confirm.downloadTitle", params), text, ok: t("btn.download"), context: true });
   if (!yes) return;
-  startDownload(repo, file);
+  const context = Number(byId("confirmContext").value);
+  startDownload(repo, file, Number.isInteger(context) && context > 0 ? context : DOWNLOAD_CONTEXT);
 }
 
-async function startDownload(repo, file) {
+// `maxContext` is the context the download question picked; it is written into the config entry
+// (capped at the model's own context length by the backend).
+async function startDownload(repo, file, maxContext) {
   if (libraryPolling) return;
-  const res = await call("start_download", { repo, file: file.file });
+  const res = await call("start_download", { repo, file: file.file, maxContext: maxContext === undefined ? null : maxContext });
   if (!res.ok) return;
   startDownloadPolling();
 }
@@ -1674,6 +1788,7 @@ async function applyLanguage() {
     byId("configFile").value.trim());
   renderStartupOptions();
   if (state.configModels !== null) renderLocalModels();
+  if (lastStatus) renderModels(lastStatus);
   if (state.lastTailscale !== undefined) renderTailscale(state.lastTailscale);
   renderUpdateNotices();
   renderKeyStatus({ present: state.keyPresent });
@@ -1751,6 +1866,7 @@ function wireEvents() {
   byId("libraryRefreshBtn").addEventListener("click", refreshLibrary);
   byId("libraryCheckBtn").addEventListener("click", checkVersions);
   byId("downloadCancelBtn").addEventListener("click", cancelDownload);
+  byId("downloadLimit").addEventListener("change", changeDownloadLimit);
 
   // The folder field: typing refreshes the config list after 500 ms and saves
   // after 700 ms; picking a folder or a candidate does both immediately.

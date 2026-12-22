@@ -74,9 +74,16 @@ pub struct AppState {
     download_progress: Arc<Mutex<DownloadProgress>>,
     /// Set by `cancel_download`; the download thread stops at the next chunk boundary.
     download_cancel: Arc<AtomicBool>,
+    /// The download speed limit in bytes per second (0 = no limit), read by the download thread on
+    /// every chunk. `start_download` fills it from the settings, `set_download_limit` and
+    /// `save_settings` keep it in step with the file.
+    download_limit: Arc<AtomicU64>,
     /// The address the Basalt child webview was created for; its key script is bound to it.
     view_made_for: Arc<Mutex<Option<String>>>,
 }
+
+/// 1 MB 是 1024*1024 bytes；`Settings.download_limit_mbs` 換成 bytes／秒用。
+const MB: u64 = 1024 * 1024;
 
 pub struct TrayParts {
     pub icon: tauri::tray::TrayIcon,
@@ -99,6 +106,7 @@ impl AppState {
             load_error: Arc::new(Mutex::new(None)),
             download_progress: Arc::new(Mutex::new(DownloadProgress::idle())),
             download_cancel: Arc::new(AtomicBool::new(false)),
+            download_limit: Arc::new(AtomicU64::new(0)),
             view_made_for: Arc::new(Mutex::new(None)),
         }
     }
@@ -154,11 +162,12 @@ pub fn resolved_lang(s: &Settings) -> Lang {
     i18n::resolve(&s.language, i18n::system_lang())
 }
 
-/// Makes the settings take effect for things the page does not draw: the backend's message language, the
-/// minimise-to-tray switch, and the texts of the tray and of the control window.
+/// 把設定套用到頁面畫不出來的東西：後端的訊息語言、最小化到系統匣、系統匣與控制視窗的文字，
+/// 以及下載限速（[`AppState::download_limit`]）。
 pub fn apply_settings(app: &AppHandle, st: &AppState, s: &Settings) {
     i18n::set_current(resolved_lang(s));
     st.minimize_to_tray.store(s.minimize_to_tray, Ordering::Relaxed);
+    st.download_limit.store(limit_bytes(s), Ordering::Relaxed);
     if let Some(parts) = st.tray.lock().unwrap().as_ref() {
         let _ = parts.show.set_text(pick("顯示", "Show"));
         let _ = parts.quit.set_text(pick("結束（並停止 Basalt）", "Quit (and stop Basalt)"));
@@ -167,6 +176,11 @@ pub fn apply_settings(app: &AppHandle, st: &AppState, s: &Settings) {
     if let Some(w) = app.get_window("control") {
         let _ = w.set_title(&pick("Basalt 啟動器", "Basalt Launcher"));
     }
+}
+
+/// 把設定檔的下載限速換成 [`AppState::download_limit`] 的值（bytes／秒）。
+fn limit_bytes(s: &Settings) -> u64 {
+    u64::from(s.download_limit_mbs) * MB
 }
 
 impl AppState {
@@ -927,8 +941,11 @@ fn valid_repo(repo: &str) -> bool {
 /// 下載一個模型檔：重新抓 tree 確認檔案在、檢查空間，然後開執行緒下載、驗證、寫進設定檔。
 /// 檢查與標記 downloading 在任何網路工作之前的同一個 lock 裡完成；後面的檢查失敗就清回 idle。
 /// `?` 不會把狀態留在 downloading。
+/// `max_context` 是下載時選的 context 長度（None = 不寫）：下載完成後讀模型檔的上限，
+/// 寫進設定檔的值是 `min(選的值, context_length)`；讀不到上限就寫選的值。下載限速用
+/// [`AppState::download_limit`]，開始時用設定值重新初始化。
 #[tauri::command]
-pub async fn start_download(state: State<'_, AppState>, repo: String, file: String) -> Result<(), String> {
+pub async fn start_download(state: State<'_, AppState>, repo: String, file: String, max_context: Option<u64>) -> Result<(), String> {
     let st = state.inner().clone();
     let st_for_blocking = st.clone();
     let s = blocking(move || st.load_settings()).await?;
@@ -946,6 +963,7 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
         }
         *guard = DownloadProgress { state: "downloading".to_string(), file: file.clone(), ..DownloadProgress::idle() };
         state.download_cancel.store(false, Ordering::SeqCst);
+        state.download_limit.store(limit_bytes(&s), Ordering::Relaxed);
     }
     let file_for_blocking = file.clone();
     let repo_for_blocking = repo.clone();
@@ -1012,6 +1030,7 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
     };
     let progress = state.download_progress.clone();
     let cancel = state.download_cancel.clone();
+    let limit = state.download_limit.clone();
     progress.lock().unwrap().total = remote.size;
     std::thread::spawn(move || {
         // 下載、重讀設定、寫進設定檔全部收在同一個 Result：任何一步失敗都不留 `?`，
@@ -1025,6 +1044,7 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
                 let fetcher = net::ranged_fetcher(&url);
                 let progress = progress.clone();
                 let cancel = cancel.clone();
+                let limit = limit.clone();
                 download::download(
                     &download::DownloadRequest {
                         dest: &models_dir.join(&file),
@@ -1032,6 +1052,7 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
                         sha256: &remote.sha256,
                         chunk: download::CHUNK,
                         retry_delay: Duration::from_secs(5),
+                        limit: &move || limit.load(Ordering::Relaxed),
                     },
                     &move |start, end| fetcher(start, end),
                     &move |phase, done| {
@@ -1053,9 +1074,16 @@ pub async fn start_download(state: State<'_, AppState>, repo: String, file: Stri
                 links::relink(&others, &dest)?;
                 let _ = hashes::record(&hash_cache(), &dest, &remote.sha256);
             }
-            // 下載完成（或本來就在）：重新讀設定檔，把這個檔加進去。
+            // 下載完成（或本來就在）：重新讀設定檔，把這個檔加進去。`max_context` 是下載時選的
+            // context：讀模型檔的上限，寫 min(選的值, 上限)；讀不到就寫選的值。既有的 entry 不動。
+            let chosen = max_context.map(|v| {
+                modelopts::read_model_info(&models_dir.join(&file))
+                    .and_then(|info| info.context_length)
+                    .map(|limit| v.min(limit))
+                    .unwrap_or(v)
+            });
             let text = std::fs::read_to_string(&config_path).unwrap_or_default();
-            match models::add_to_config(&text, &file, &same_repo) {
+            match models::add_to_config(&text, &file, &same_repo, chosen) {
                 Ok(Some(new)) => {
                     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
                     models::save_config(&config_path, &new, stamp)?;
@@ -1092,6 +1120,26 @@ pub async fn download_status(state: State<'_, AppState>) -> Result<DownloadProgr
 pub async fn cancel_download(state: State<'_, AppState>) -> Result<(), String> {
     state.download_cancel.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+/// 下載限速（MB/s，0 = 不限）：讀設定、改 `download_limit_mbs`、validate、存檔，再更新
+/// [`AppState::download_limit`]（下載執行緒每次讀它，限速改變就重新起算）。Basalt 執行中與下載中
+/// 都能用。存檔失敗時不改 atomic。
+#[tauri::command]
+pub async fn set_download_limit(state: State<'_, AppState>, mbps: u32) -> Result<(), String> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let mut s = st.load_settings()?;
+        s.download_limit_mbs = mbps;
+        let problems = settings::validate(&s);
+        if !problems.is_empty() {
+            return Err(problems.join("\n"));
+        }
+        settings::save(&st.settings_path, &s)?;
+        st.download_limit.store(limit_bytes(&s), Ordering::Relaxed);
+        Ok(())
+    })
+    .await
 }
 
 /// 檢查版本：models 資料夾裡檔名過 [`models::is_safe_model_file`]、又沒有雜湊記錄的檔案，

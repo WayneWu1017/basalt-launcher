@@ -71,7 +71,13 @@ the launcher ends (even if it is killed), Basalt and its child processes end wit
 ![Model library: version state, update and delete for downloaded models, and models not yet downloaded](docs/images/en-library.png)
 
 - **Download**: lists the author's `.basalt` files on Hugging Face that you do not have. Downloads can be cancelled
-  and resumed, the SHA-256 is checked, and the model is added to the Basalt config (backed up first).
+  and resumed, the SHA-256 is checked, and the model is added to the Basalt config (backed up first). The download
+  question asks for the model's context length (131,072 by default; the value is capped at what the model file
+  supports). **Download speed limit (MB/s)** next to the library caps how fast models are fetched (10 by default,
+  0 = no limit) and can be changed while a download runs; the Basalt update itself is not limited.
+- **Models table**: while Basalt is ready, the table at the top of the Settings tab lists the models Basalt knows,
+  their settings (context, KV, requests at once; values that are not set are marked as the default) and an **Options**
+  button that opens the same dialog as the one in the model library.
 - **Versions and updates**: the author can re-upload a new version under the same file name. The launcher remembers
   the SHA-256 of what it downloads and marks "New version" once the published one differs; for files from elsewhere,
   **Check versions** hashes them once (roughly ten seconds to a minute per 10 GB). **Update** downloads and verifies
@@ -82,7 +88,8 @@ the launcher ends (even if it is killed), Basalt and its child processes end wit
 - **Load on startup**: the config's first model by default, another model of your choice, or nothing.
 - **Options**: context length, KV format and requests at once, per model. Only the choices the model file supports are
   listed, and **Not set** leaves Basalt's default (a context of 8,192). Saved to the Basalt config (backed up first)
-  and applied at the next start. A newly downloaded model has nothing set, so check this after downloading one. More
+  and applied at the next start. A newly downloaded model gets the context you picked at download time and nothing
+  else, so check this after downloading one. More
   context, or more requests at once, takes more VRAM.
 
 Stop Basalt before updating or deleting a model.

@@ -99,9 +99,11 @@ Stop Basalt before updating or deleting a model.
 The launcher checks for a newer Basalt at start, every 24 hours, and when you press **Check for updates**.
 
 One-click update downloads the Windows zip, checks its SHA-256, unpacks it into a **new folder** next to the old
-one, carries over models (as hard links, no extra space), `.venv`, config files and extra DLLs in `bin`, runs pip
-install if `requirements.txt` changed, then switches. **The old folder is left untouched**, so going back is just a
-matter of changing the folder setting.
+one, carries over models (as hard links, no extra space), `.venv`, config files and extra DLLs in `bin`, brings the
+`.venv` packages in line with the new Basalt (pip for a release that ships `requirements.txt`; otherwise `uv sync` when
+`uv.lock` changed, or pip with the pins in `pyproject.toml` if uv is not found), then switches. Basalt 0.11 refuses to
+start when its packages do not match `uv.lock`, so this step matters. **The old folder is left untouched**, so going
+back is just a matter of changing the folder setting.
 
 Anything that has to be redone after an update (for example re-applying a local patch) goes in **Settings >
 Advanced > after-update command**, where `{dir}` is the new folder. If effort_end is on and the new folder has no

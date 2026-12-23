@@ -71,7 +71,7 @@ Windows 桌面啟動器。一鍵啟動／停止 Basalt，不必記環境變數�
 
 啟動器會在啟動時、每 24 小時，以及按「檢查更新」時檢查有沒有新版 Basalt。
 
-一鍵更新會下載 Windows zip、驗證 SHA-256、解壓到舊資料夾旁邊的**新資料夾**，把模型（硬連結，不佔額外空間）、`.venv`、設定檔和 bin 裡額外的 DLL 搬過去，`requirements.txt` 有變就執行 pip install，然後切換過去。**舊資料夾保留不動**，要退回只需把資料夾設定改回去。
+一鍵更新會下載 Windows zip、驗證 SHA-256、解壓到舊資料夾旁邊的**新資料夾**，把模型（硬連結，不佔額外空間）、`.venv`、設定檔和 bin 裡額外的 DLL 搬過去，讓 `.venv` 的套件跟上新版 Basalt（release 附 `requirements.txt` 就用 pip；沒有的話，`uv.lock` 有變就執行 `uv sync`，找不到 uv 則用 pip 裝 `pyproject.toml` 釘好的版本），然後切換過去。Basalt 0.11 在套件和 `uv.lock` 不符時會拒絕啟動，所以這一步不能少。**舊資料夾保留不動**，要退回只需把資料夾設定改回去。
 
 需要在更新後重做的事（例如重打本機 patch），填在「設定」→「進階」→「更新後指令」，`{dir}` 代表新資料夾。開了 effort_end 但新資料夾沒有 patch 時不會切換。
 

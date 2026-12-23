@@ -711,6 +711,7 @@ pub async fn start_update(state: State<'_, AppState>) -> Result<(), String> {
     };
     let progress = state.update_progress.clone();
     std::thread::spawn(move || {
+        let uv = update::find_uv();
         // 只有 install、重讀設定、存檔全部成功才算 done；任何失敗都不留 `?` 在執行緒裡。
         let result: Result<PathBuf, String> = update::install(
             &update::InstallRequest {
@@ -718,6 +719,7 @@ pub async fn start_update(state: State<'_, AppState>) -> Result<(), String> {
                 release: &release,
                 after_update: &after_update,
                 need_effort_end,
+                uv: uv.as_deref(),
             },
             &|url, dest| {
                 let progress = progress.clone();

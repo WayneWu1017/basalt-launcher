@@ -1,5 +1,5 @@
 //! 更新的零件：解析 GitHub release、比版本號、算 SHA-256、把使用者檔案帶到新資料夾、
-//! 跑「更新後指令」、比較與安裝 requirements，以及更新流程（[`install`]）。
+//! 跑「更新後指令」、讓新資料夾的 Python 套件跟上新版 Basalt（requirements.txt 或 uv.lock），以及更新流程（[`install`]）。
 
 use std::fs;
 use std::io::Read;
@@ -426,6 +426,101 @@ pub fn pip_install(new: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 新資料夾的 Python 套件要怎麼跟上新版 Basalt。
+#[derive(Debug, PartialEq)]
+pub enum Deps {
+    None,
+    /// release 附 `requirements.txt`（0.7.x 以前）而且內容變了：`pip install -r`。
+    Requirements,
+    /// release 沒有 `requirements.txt`、用 `uv.lock` 鎖版本（0.8.0 起），而且 `uv.lock` 變了。
+    Lock,
+}
+
+fn read_lock(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("uv.lock")).ok()?;
+    Some(text.replace("\r\n", "\n"))
+}
+
+/// `ships_requirements` 是 release 本身有沒有附 `requirements.txt`：要在 [`carry_over`] 之前量，
+/// 因為帶入檔案會把舊資料夾的 `requirements.txt` 複製進沒有這個檔的新資料夾，那份舊檔
+/// 對新版 Basalt 沒有任何意義。
+pub fn deps_needed(old: &Path, new: &Path, ships_requirements: bool) -> Deps {
+    if ships_requirements {
+        return if requirements_changed(old, new) { Deps::Requirements } else { Deps::None };
+    }
+    match read_lock(new) {
+        Some(lock) if read_lock(old).as_deref() != Some(lock.as_str()) => Deps::Lock,
+        _ => Deps::None,
+    }
+}
+
+/// 沒有 uv 時用：讀 `pyproject.toml` 裡釘好版本的依賴，交給 pip。單行，不怕任何 shell；
+/// Basalt 要 Python 3.12 以上，所以有 `tomllib`。
+const PIP_PINS_SCRIPT: &str = "import pathlib, subprocess, sys, tomllib; \
+pins = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']; \
+subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--quiet', *pins])";
+
+/// 在 `dir` 裡執行 `program`（不開主控台視窗）；失敗回含輸出最後 20 行的訊息。
+fn run_in(program: &Path, args: &[&str], dir: &Path) -> Result<(), String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("{}{}: {e}", pick("無法執行 ", "Failed to run "), program.display()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} {}", program.display(), tail(&output)))
+    }
+}
+
+/// 讓新資料夾的 `.venv` 裝齊 `uv.lock` 要的套件：先試 `uv sync --locked --inexact`（Basalt
+/// 文件的做法，手動裝的套件留著），沒有 uv 或失敗就試 pip 裝 `pyproject.toml` 的釘版依賴
+/// （用 uv 建的 venv 沒有 pip，所以 uv 優先）。兩條都失敗回 `Err`，訊息說明怎麼辦。
+pub fn sync_packages(new: &Path, uv: Option<&Path>, python: &Path) -> Result<(), String> {
+    let mut problems = Vec::new();
+    if let Some(uv) = uv {
+        match run_in(uv, &["sync", "--locked", "--inexact"], new) {
+            Ok(()) => return Ok(()),
+            Err(e) => problems.push(e),
+        }
+    }
+    match run_in(python, &["-I", "-c", PIP_PINS_SCRIPT], new) {
+        Ok(()) => return Ok(()),
+        Err(e) => problems.push(e),
+    }
+    Err(format!(
+        "{}\n{}",
+        pick(
+            "新版 Basalt 需要的 Python 套件沒有裝成功（`uv sync`，再試 pip）。請安裝 uv（https://docs.astral.sh/uv/）或檢查網路，再更新一次。舊版照常使用。",
+            "The Python packages the new Basalt needs could not be installed (`uv sync`, then pip). Install uv (https://docs.astral.sh/uv/) or check the network, then update again. The old version stays in use.",
+        ),
+        problems.join("\n")
+    ))
+}
+
+/// 在這些資料夾裡依序找 `uv.exe`。
+pub fn uv_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join("uv.exe")).find(|p| p.is_file())
+}
+
+/// PATH 加上 uv 常見的安裝位置（安裝程式、cargo、scoop、winget）；啟動器的 PATH 可能比使用者的舊。
+pub fn find_uv() -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join("scoop").join("shims"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+    }
+    uv_in(&dirs)
+}
+
 /// 執行「更新後指令」：空白字串 → `Ok`。用 `shell_words::split` 切詞，**切完之後**
 /// 把每個詞裡的 `{dir}` 換成 `new_dir`（這樣路徑的反斜線不會被吃掉）。第一個詞是程式；
 /// cwd=`new_dir`、不開主控台視窗。結束碼非 0 → `Err`，訊息含輸出（stdout+stderr）最後 20 行。
@@ -495,6 +590,8 @@ pub struct InstallRequest<'a> {
     pub release: &'a Release,
     pub after_update: &'a str,
     pub need_effort_end: bool,
+    /// `uv.exe` for the package step, `find_uv()` in the app; `None` goes straight to pip.
+    pub uv: Option<&'a Path>,
 }
 
 /// 新資料夾位置：`old_dir` 的上一層 / `asset_name` 去掉 ".zip"；
@@ -526,7 +623,7 @@ pub fn new_dir_for(old_dir: &Path, release: &Release) -> Result<PathBuf, String>
     Ok(parent.join(folder))
 }
 
-/// 更新流程：下載到工作資料夾、驗 SHA-256、解壓、[`carry_over`]、必要的 pip、
+/// 更新流程：下載到工作資料夾、驗 SHA-256、解壓、[`carry_over`]、必要的套件安裝（pip 或 uv）、
 /// 「更新後指令」，最後視需要檢查 effort_end patch。任何失敗（改名之後的除外）都
 /// 清掉工作資料夾；改名之後的失敗連新資料夾一起刪。`old_dir` 永遠不動。
 pub fn install(
@@ -606,7 +703,7 @@ pub fn install(
     }
 }
 
-/// `install` 的第 4-8 步：解壓、改名、carry_over、requirements、hook、patch 檢查。
+/// `install` 的第 4-8 步：解壓、改名、carry_over、套件、hook、patch 檢查。
 fn run_install_steps(
     req: &InstallRequest,
     work: &Path,
@@ -670,16 +767,27 @@ fn run_install_steps(
         )
     })?;
 
-    // 5. 把使用者檔案帶過去。
+    // 5. 把使用者檔案帶過去。先記下 release 有沒有附 requirements.txt：帶過去之後，這個檔
+    // 在沒附的新資料夾裡也會出現（舊的那份）。
+    let ships_requirements = new_dir.join("requirements.txt").is_file();
     step(Step::CarryOver);
     carry_over(req.old_dir, new_dir)?;
 
-    // 6. 新資料夾有 venv 且 requirements 變了才跑 pip install。
-    if new_dir.join(r".venv\Scripts\python.exe").is_file()
-        && requirements_changed(req.old_dir, new_dir)
-    {
-        step(Step::Requirements);
-        pip_install(new_dir)?;
+    // 6. 新資料夾有 venv 且套件要跟上新版才安裝：0.7.x 以前看 requirements.txt，之後看 uv.lock
+    // （Basalt 啟動前會用 uv.lock 檢查套件版本，不符就不啟動）。
+    let python = new_dir.join(r".venv\Scripts\python.exe");
+    if python.is_file() {
+        match deps_needed(req.old_dir, new_dir, ships_requirements) {
+            Deps::None => {}
+            Deps::Requirements => {
+                step(Step::Requirements);
+                pip_install(new_dir)?;
+            }
+            Deps::Lock => {
+                step(Step::Requirements);
+                sync_packages(new_dir, req.uv, &python)?;
+            }
+        }
     }
 
     // 7. 更新後指令。
@@ -967,7 +1075,15 @@ mod tests {
     /// zip 的內容路徑都包在 `basalt-v9.9.9-windows-x64/` 裡（bsdtar 包一層、gnu tar 不包，
     /// 兩種都收）；`_folder_name` 只是舊簽名遺留，忽略；回 zip 的路徑。
     fn make_release_zip(root: &Path, _folder_name: &str, patched: bool) -> PathBuf {
+        make_release_zip_with(root, patched, Some("a==1\n"), &[])
+    }
+
+    /// Like [`make_release_zip`], with or without `requirements.txt` and with more files in the release.
+    fn make_release_zip_with(root: &Path, patched: bool, requirements: Option<&str>, more: &[(&str, &str)]) -> PathBuf {
         let src = root.join("build");
+        for (name, content) in more {
+            write(&src.join("basalt-v9.9.9-windows-x64").join(name), content);
+        }
         write(&src.join("basalt-v9.9.9-windows-x64").join("bin").join("basalt.exe"), "fake-exe");
         write(
             &src
@@ -976,7 +1092,9 @@ mod tests {
                 .join("service.py"),
             &service_content(patched),
         );
-        write(&src.join("basalt-v9.9.9-windows-x64").join("requirements.txt"), "a==1\n");
+        if let Some(text) = requirements {
+            write(&src.join("basalt-v9.9.9-windows-x64").join("requirements.txt"), text);
+        }
         let zip = root.join("test.zip");
         let system_root = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
@@ -1056,6 +1174,7 @@ mod tests {
             release: &release,
             after_update: "",
             need_effort_end: false,
+            uv: None,
         };
         let new_dir = super::install(&req, &fetch, &no_step).unwrap();
         // old_dir 結尾有沒有反斜線，new_dir_for 結果一樣。
@@ -1093,6 +1212,7 @@ mod tests {
             release: &release,
             after_update: "",
             need_effort_end: false,
+            uv: None,
         };
         assert!(super::install(&req, &fetch, &no_step).is_err());
         // 新資料夾、工作資料夾都沒留下；舊資料夾與 zip 來源不動。
@@ -1119,6 +1239,7 @@ mod tests {
             release: &release,
             after_update: "",
             need_effort_end: false,
+            uv: None,
         };
         assert!(super::install(&req, &fetch, &no_step).is_err());
         // 不覆蓋也不刪。
@@ -1141,6 +1262,7 @@ mod tests {
             release: &release,
             after_update: "cmd /c exit 3",
             need_effort_end: false,
+            uv: None,
         };
         assert!(super::install(&req, &fetch, &no_step).is_err());
         // 改名之後失敗：新資料夾刪掉、模型與舊資料夾都沒動、工作資料夾清掉。
@@ -1166,6 +1288,7 @@ mod tests {
             release: &release,
             after_update: "",
             need_effort_end: true,
+            uv: None,
         };
         let err = super::install(&req, &fetch, &no_step).unwrap_err();
         // 訊息說明沒有 patch、沒有切換。
@@ -1200,6 +1323,7 @@ mod tests {
             release: &release,
             after_update: &after_update,
             need_effort_end: true,
+            uv: None,
         };
         let steps = std::cell::RefCell::new(Vec::new());
         let new_dir = super::install(&req, &fetch, &|s| steps.borrow_mut().push(s)).unwrap();
@@ -1236,10 +1360,161 @@ mod tests {
             release: &release,
             after_update: &after_update,
             need_effort_end: true,
+            uv: None,
         };
         let new_dir = super::install(&req, &fetch, &no_step).unwrap();
         assert_eq!(crate::patch::detect(&new_dir), Some(true));
         assert!(new_dir.join("bin").join("basalt.exe").is_file());
+        cleanup(&root);
+    }
+
+    // ---- the Python packages of the new folder ----
+
+    #[test]
+    fn deps_follow_requirements_when_the_release_ships_them() {
+        let root = temp_dir("deps_requirements");
+        let (old, new) = (root.join("old"), root.join("new"));
+        write(&old.join("requirements.txt"), "a==1\n");
+        write(&new.join("requirements.txt"), "a==1\r\n");
+        assert_eq!(super::deps_needed(&old, &new, true), super::Deps::None);
+        write(&new.join("requirements.txt"), "a==2\n");
+        assert_eq!(super::deps_needed(&old, &new, true), super::Deps::Requirements);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn deps_follow_the_lock_when_the_release_ships_no_requirements() {
+        let root = temp_dir("deps_lock");
+        let (old, new) = (root.join("old"), root.join("new"));
+        // The old folder's requirements.txt was carried into the new one; it says nothing about this release.
+        write(&old.join("requirements.txt"), "a==1\n");
+        write(&new.join("requirements.txt"), "a==1\n");
+        write(&old.join("uv.lock"), "lock 1\n");
+        write(&new.join("uv.lock"), "lock 1\r\n");
+        assert_eq!(super::deps_needed(&old, &new, false), super::Deps::None, "same lock, other line endings");
+        write(&new.join("uv.lock"), "lock 2\n");
+        assert_eq!(super::deps_needed(&old, &new, false), super::Deps::Lock, "another lock");
+        fs::remove_file(old.join("uv.lock")).unwrap();
+        assert_eq!(super::deps_needed(&old, &new, false), super::Deps::Lock, "an old folder from before the lock");
+        fs::remove_file(new.join("uv.lock")).unwrap();
+        assert_eq!(super::deps_needed(&old, &new, false), super::Deps::None, "nothing to follow");
+        cleanup(&root);
+    }
+
+    /// A stand-in program: appends "<cwd>|<first three arguments>" to `record` and exits with `code`.
+    fn fake_program(path: &Path, record: &Path, code: i32) {
+        write(path, &format!("@echo off\r\necho %CD%^|%1 %2 %3>>\"{}\"\r\nexit /b {code}\r\n", record.display()));
+    }
+
+    fn recorded(record: &Path) -> String {
+        fs::read_to_string(record).unwrap_or_default().to_lowercase()
+    }
+
+    #[test]
+    fn uv_syncs_the_locked_packages_in_the_new_folder() {
+        let root = temp_dir("sync_uv");
+        let new = root.join("new");
+        fs::create_dir_all(&new).unwrap();
+        let (uv, python, record) = (root.join("uv.cmd"), root.join("python.cmd"), root.join("record.txt"));
+        fake_program(&uv, &record, 0);
+        fake_program(&python, &root.join("python-record.txt"), 0);
+        super::sync_packages(&new, Some(&uv), &python).unwrap();
+        let seen = recorded(&record);
+        assert!(seen.contains(&new.display().to_string().to_lowercase()), "run in the new folder: {seen}");
+        assert!(seen.contains("sync --locked --inexact"), "{seen}");
+        assert!(!root.join("python-record.txt").exists(), "pip is only the fallback");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn pip_installs_the_pyproject_pins_when_uv_is_missing_or_fails() {
+        for uv_fails in [false, true] {
+            let root = temp_dir("sync_pip");
+            let new = root.join("new");
+            fs::create_dir_all(&new).unwrap();
+            let (uv, python) = (root.join("uv.cmd"), root.join("python.cmd"));
+            let (uv_record, record) = (root.join("uv-record.txt"), root.join("python-record.txt"));
+            fake_program(&uv, &uv_record, 1);
+            fake_program(&python, &record, 0);
+            super::sync_packages(&new, if uv_fails { Some(&uv) } else { None }, &python).unwrap();
+            assert_eq!(uv_record.exists(), uv_fails, "uv is tried when there is one");
+            let seen = recorded(&record);
+            // Isolated mode (the folder is not on the path), then the script that reads pyproject.toml.
+            assert!(seen.contains("-i -c "), "{seen}");
+            assert!(seen.contains(&new.display().to_string().to_lowercase()), "run in the new folder: {seen}");
+            assert!(super::PIP_PINS_SCRIPT.contains("pyproject.toml") && super::PIP_PINS_SCRIPT.contains("pip"));
+            assert!(!super::PIP_PINS_SCRIPT.contains('\n'), "one line, so it survives any shell");
+            cleanup(&root);
+        }
+    }
+
+    #[test]
+    fn failing_both_ways_says_how_to_fix_it() {
+        let root = temp_dir("sync_fails");
+        let new = root.join("new");
+        fs::create_dir_all(&new).unwrap();
+        let (uv, python) = (root.join("uv.cmd"), root.join("python.cmd"));
+        fake_program(&uv, &root.join("a.txt"), 1);
+        fake_program(&python, &root.join("b.txt"), 1);
+        let err = super::sync_packages(&new, Some(&uv), &python).unwrap_err();
+        assert!(err.contains("uv sync"), "{err}");
+        let err = super::sync_packages(&new, None, &root.join("no-such-python.exe")).unwrap_err();
+        assert!(err.contains("uv sync"), "{err}");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn uv_is_looked_for_in_the_given_folders_in_order() {
+        let root = temp_dir("find_uv");
+        let (a, b) = (root.join("a"), root.join("b"));
+        write(&b.join("uv.exe"), "x");
+        assert_eq!(super::uv_in(&[a.clone(), b.clone()]), Some(b.join("uv.exe")));
+        write(&a.join("uv.exe"), "x");
+        assert_eq!(super::uv_in(&[a.clone(), b]), Some(a.join("uv.exe")));
+        assert_eq!(super::uv_in(&[root.join("none")]), None);
+        cleanup(&root);
+    }
+
+    /// An old folder that has a venv (a file that is no program) and a lock; the release ships no requirements.txt.
+    fn lock_scenario(name: &str, old_lock: &str, new_lock: &str, venv: bool) -> (PathBuf, Result<PathBuf, String>) {
+        let root = temp_dir(name);
+        let old = root.join("old");
+        make_old_dir(&old, false);
+        write(&old.join("requirements.txt"), "a==1\n");
+        write(&old.join("uv.lock"), old_lock);
+        if venv {
+            write(&old.join(".venv").join("Scripts").join("python.exe"), "not a program");
+        }
+        let zip = make_release_zip_with(&root, false, None, &[("uv.lock", new_lock)]);
+        let mut release = test_release();
+        release.sha256 = super::sha256_file(&zip).unwrap();
+        let fetch = copy_fetch(&zip);
+        let req = super::InstallRequest { old_dir: &old, release: &release, after_update: "", need_effort_end: false, uv: None };
+        let result = super::install(&req, &fetch, &no_step);
+        (root, result)
+    }
+
+    #[test]
+    fn a_changed_lock_is_not_hidden_by_the_requirements_carried_over() {
+        let (root, result) = lock_scenario("install_lock_changed", "lock 1\n", "lock 2\n", true);
+        let err = result.unwrap_err();
+        assert!(err.contains("uv sync"), "{err}");
+        assert!(!root.join("basalt-v9.9.9-windows-x64").exists(), "nothing half-installed is left");
+        cleanup(&root);
+    }
+
+    #[test]
+    fn an_unchanged_lock_installs_nothing() {
+        let (root, result) = lock_scenario("install_lock_same", "lock 1\n", "lock 1\n", true);
+        assert!(result.is_ok(), "{:?}", result);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn a_folder_without_a_venv_is_left_without_one() {
+        let (root, result) = lock_scenario("install_lock_no_venv", "lock 1\n", "lock 2\n", false);
+        let new_dir = result.unwrap();
+        assert!(!new_dir.join(".venv").exists());
         cleanup(&root);
     }
 }

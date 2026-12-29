@@ -126,8 +126,15 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-/// 執行 `<dir>\bin\basalt.exe --version`（不開主控台視窗），輸出 trim 後能
-/// [`parse_version`] 就回傳，否則 `None`。
+/// `--version` 輸出的第一個詞（後面可能接 ` (commit)`）能 [`parse_version`] 就回傳它。
+fn version_from_output(text: &str) -> Option<String> {
+    let version = text.split_whitespace().next()?;
+    parse_version(version)?;
+    Some(version.to_string())
+}
+
+/// 執行 `<dir>\bin\basalt.exe --version`（不開主控台視窗），回傳輸出裡的版本號；
+/// 讀不到回 `None`。
 pub fn current_version(dir: &Path) -> Option<String> {
     let exe = dir.join("bin").join("basalt.exe");
     let output = Command::new(exe)
@@ -138,10 +145,7 @@ pub fn current_version(dir: &Path) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let trimmed = text.trim();
-    parse_version(trimmed)?;
-    Some(trimmed.to_string())
+    version_from_output(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// 檔案的 SHA-256，小寫 hex；分塊讀，不整個檔案讀進來。
@@ -922,6 +926,16 @@ mod tests {
         assert_eq!(super::parse_version("v1.2"), None);
         assert_eq!(super::parse_version("1.2.3.4"), None);
         assert_eq!(super::parse_version("v"), None);
+    }
+
+    #[test]
+    fn version_output_may_carry_the_commit() {
+        // 0.11.0 起 `basalt.exe --version` 在版本號後面加上 commit。
+        let read = super::version_from_output;
+        assert_eq!(read("v0.11.0 (14a54d7236)\r\n").as_deref(), Some("v0.11.0"));
+        assert_eq!(read("v0.10.0\r\n").as_deref(), Some("v0.10.0"));
+        assert_eq!(read("garbage (14a54d7236)"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "productName": "Basalt Launcher",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "identifier": "dev.basalt-launcher",
   "build": {
     "frontendDist": "./ui"

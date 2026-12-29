@@ -352,6 +352,14 @@ test(8, "after an update a language change does not bring the old banner back", 
   ok(!shown($("updateBanner")), "banner stays gone");
 });
 
+test(8, "the manual check does not say up to date when the current version is unreadable", async () => {
+  const { $, click, backend } = await boot();
+  backend.info = { ...backend.info, current: null };
+  await click("checkUpdateBtn");
+  ok(/讀不到目前的 Basalt 版本|Cannot read the current Basalt version/.test($("message").textContent), "says why: " + $("message").textContent);
+  ok($("message").classList.contains("error"), "as an error");
+});
+
 test(8, "the manual check reports errors and up-to-date", async () => {
   const { $, click, backend } = await boot();
   await click("checkUpdateBtn");

@@ -938,8 +938,10 @@ async function doCheckUpdates(manual) {
     const errors = info && Array.isArray(info.errors) ? info.errors : [];
     if (errors.length > 0) {
       showMessage(errors.join("; "), true);
+    } else if (!info.current) {
+      showMessage(t("msg.versionUnknown"), true);
     } else if (!info.newer) {
-      showMessage(t("msg.upToDate", { current: info.current || "" }), false);
+      showMessage(t("msg.upToDate", { current: info.current }), false);
     }
   }
   renderUpdateBanner(info);

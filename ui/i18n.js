@@ -37,6 +37,7 @@ window.I18N = (function () {
       "btn.look": "看看",
       "btn.dismiss": "知道了",
       "msg.upToDate": "已是最新版（{current}）",
+      "msg.versionUnknown": "讀不到目前的 Basalt 版本，無法判斷有沒有新版。請確認 Basalt 資料夾。",
       "confirm.update": "更新到 {latest}？",
       "confirm.updateText": "新版會放在新的資料夾，模型檔用硬連結帶過去，舊資料夾保留不動。更新完下次啟動 Basalt 才會用新版。",
 
@@ -283,6 +284,7 @@ window.I18N = (function () {
       "btn.look": "Look",
       "btn.dismiss": "Dismiss",
       "msg.upToDate": "Up to date ({current})",
+      "msg.versionUnknown": "Cannot read the current Basalt version, so there is no telling whether a newer one exists. Check the Basalt folder.",
       "confirm.update": "Update to {latest}?",
       "confirm.updateText": "The new version goes into a new folder, models are hard linked, and the old folder is left as it is. Basalt uses the new version from its next start.",
 
